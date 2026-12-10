@@ -14,6 +14,7 @@ QNX_USER="${QNX_USER:-root}"
 QNX_HOST_IP="${QNX_HOST_IP:-127.0.0.1}"
 QNX_SSH_PORT="${QNX_SSH_PORT:-2222}"
 FLIGHTREC_COMPRESSION="${FLIGHTREC_COMPRESSION:-none}"
+FLIGHTREC_POSTTRIGGER_MS="${FLIGHTREC_POSTTRIGGER_MS:-1800}"
 BUILD_DIR="${BUILD_DIR:-${REPO_ROOT}/build-qnx-x86_64}"
 LOCAL_OUT="${LOCAL_OUT:-${REPO_ROOT}/recordings/qnx8-run}"
 
@@ -46,7 +47,7 @@ echo "=== 3/4 Running /dev/flightrec crash-isolation demo on QNX OS 8.0 (compres
 ssh "${SSH_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}" "
 set -e
 rm -f /tmp/qnx_recordings/*.mcap
-/tmp/qnx_mcap/flightrec_daemon --out-dir /tmp/qnx_recordings --device /dev/flightrec --compression ${FLIGHTREC_COMPRESSION} --live-port 9876 > /tmp/qnx_recordings/daemon.log 2>&1 &
+/tmp/qnx_mcap/flightrec_daemon --out-dir /tmp/qnx_recordings --device /dev/flightrec --compression ${FLIGHTREC_COMPRESSION} --posttrigger-ms ${FLIGHTREC_POSTTRIGGER_MS} --live-port 9876 > /tmp/qnx_recordings/daemon.log 2>&1 &
 DPID=\$!
 sleep 1
 ls -la /dev/flightrec

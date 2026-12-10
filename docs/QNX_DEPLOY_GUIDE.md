@@ -54,7 +54,9 @@ Expected outputs in `build-qnx-x86_64/`:
 ```bash
 source ~/qnx800/qnxsdp-env.sh
 mkdir -p ~/qnx-qemu && cd ~/qnx-qemu
-mkqnximage --type=qemu --arch=x86_64 --build
+# Root SSH login needs a key baked into the image (deploy_and_demo_qnx.sh uses it)
+[ -f ~/.ssh/id_ed25519.pub ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
+mkqnximage --type=qemu --arch=x86_64 --ssh-ident=$HOME/.ssh/id_ed25519.pub --build
 ```
 
 ### Option B — Use the downloaded QNX 8.0 x86\_64 QSTI directory

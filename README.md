@@ -86,7 +86,9 @@ source ~/qnx800/qnxsdp-env.sh
 ```bash
 # Generate a QNX 8.0 QEMU image (if you don't already have QSTI):
 mkdir -p ~/qnx-qemu && cd ~/qnx-qemu
-mkqnximage --type=qemu --arch=x86_64 --build
+# Root SSH login needs a key baked into the image (deploy_and_demo_qnx.sh uses it)
+[ -f ~/.ssh/id_ed25519.pub ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
+mkqnximage --type=qemu --arch=x86_64 --ssh-ident=$HOME/.ssh/id_ed25519.pub --build
 
 # Launch with SSH (2222) and live Foxglove mirror (9876) forwarding:
 ./scripts/run_qemu_qnx.sh ~/qnx-qemu
@@ -127,7 +129,38 @@ To verify the patched `foxglove/mcap` library, multi-process crash simulation, M
 | C++ `mcap_qnx_tests` + `/dev/flightrec` engine + publishers | Linux / WSL2 (`g++ -std=c++17 -Wall -Wextra`) | 4/4 C++ tests + live runaway/crash demo pass |
 | Host MCAP CRC reader, `foxglove.websocket.v1` bridge, AI Post-Mortem | Linux / WSL2 (`python3 -m unittest`) | 4/4 Python tests pass (`VERDICT: SAFE_CONTAINED`) |
 | Codelab frontmatter & schema | QNX `codelab-meta.js` | 0 warnings, `status: published` valid |
-| Native QNX SDP 8.0 cross-compile (`q++`, `resmgr_qnx.cpp`, `secpolcompile`) & QEMU run | **Pending local QNX SDP 8.0 install** | Run `./scripts/build_qnx.sh x86_64` and `./scripts/deploy_and_demo_qnx.sh` once QNX Everywhere SDP 8.0 is installed |
+| Native QNX SDP 8.0 cross-compile (`q++` gcc 12.2.0, `resmgr_qnx.cpp`) | **QNX SDP 8.0** (`com.qnx.qnx800` 8.0.0.00141), WSL2 Debian 13 host | All 6 `x86_64` binaries build with 0 errors |
+| `secpolcompile flightrec.secpol` | **QNX SDP 8.0** | Compiles cleanly → `secpol.bin` |
+| `mcap_qnx_tests` on target | **QNX OS 8.0 x86_64 in QEMU/KVM** (`mkqnximage`) | 4/4 pass · 165,024 msg/s, 40.3 MB/s (20k × 256 B) |
+| `/dev/flightrec` crash-isolation demo on target | **QNX OS 8.0 x86_64 in QEMU/KVM** | `_PULSE_CODE_DISCONNECT` crash detected · 3 snapshots sealed · 540/540 msgs written, 0 ring drops · post-mortem `SAFE_CONTAINED`, 0 CRC errors |
+
+### Native QNX OS 8.0 run (`./scripts/deploy_and_demo_qnx.sh`, Dec 10 2026)
+
+```text
+$ uname -a
+QNX noname 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+
+$ /tmp/qnx_mcap/mcap_qnx_tests
+OS          : QNX Neutrino RTOS (8.0)
+CPUs        : 4
+Arch        : x86_64
+[PASS] CRC32 IEEE & SIMD/HW Equivalence
+[PASS] Roundtrip (Uncompressed + Metadata + Attachment + CRC)
+[PASS] Crash-Truncated File Linear Recovery
+  [BENCH] Wrote 20000 x 256B msgs in 121.194 ms (165024 msg/s, 40.2892 MB/s)
+[PASS] MCAP Write Throughput Benchmark
+Summary: 4 passed, 0 failed.
+
+$ cat /dev/flightrec
+{"device":"/dev/flightrec","os":"QNX 8.0","messages_ingested":540,"messages_written":540,"bytes_written":205984,"ring_drops":0,"active_clients":0,"crashed_clients":1,"fault_events":3,"snapshots_sealed":3, ...}
+
+[flightrec] QNX 8.0 Resource Manager active at /dev/flightrec (SCHED_FIFO prio=20, watchdog_pulse=100ms, cycles_per_sec=3686619567)
+[flightrec] Sealed crash-safe MCAP snapshot (145 records, 70971 bytes): /tmp/qnx_recordings/incident_001_fault_veh_ctrl.mcap
+[flightrec] CRASH DETECTED: Unexpected kernel disconnect from 'ai_planner' (pid=765976) without graceful unregister (crash/kill -9)
+[flightrec] Sealed crash-safe MCAP snapshot (276 records, 128663 bytes): /tmp/qnx_recordings/incident_002_crash_ai_planner.mcap
+[flightrec] Sealed crash-safe MCAP snapshot (303 records, 142293 bytes): /tmp/qnx_recordings/incident_003_fault_veh_ctrl.mcap
+[flightrec] Clean shutdown complete; live MCAP sealed.
+```
 
 ---
 

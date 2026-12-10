@@ -52,7 +52,9 @@ Next, create and boot an x86\_64 QEMU target image (if you do not already have a
 
 ```bash
 mkdir -p ~/qnx-qemu && cd ~/qnx-qemu
-mkqnximage --type=qemu --arch=x86_64 --build
+# Root SSH login needs a key baked into the image (deploy_and_demo_qnx.sh uses it)
+[ -f ~/.ssh/id_ed25519.pub ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
+mkqnximage --type=qemu --arch=x86_64 --ssh-ident=$HOME/.ssh/id_ed25519.pub --build
 ```
 
 Launch QEMU with SSH (`2222 -> 22`) and live telemetry (`9876 -> 9876`) port forwarding:

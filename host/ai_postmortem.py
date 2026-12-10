@@ -35,6 +35,29 @@ def _try_llm_narrative(summary_payload: Dict[str, Any]) -> Tuple[Optional[str], 
         f"TELEMETRY_SUMMARY_JSON:\n{json.dumps(summary_payload, indent=2)}"
     )
 
+    gemini_key = os.environ.get("GEMINI_API_KEY")
+    if gemini_key:
+        try:
+            model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent?key={gemini_key}"
+            )
+            body = json.dumps(
+                {
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 0.2},
+                }
+            ).encode()
+            req = urllib.request.Request(
+                url, data=body, headers={"Content-Type": "application/json"}
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode())
+                return data["candidates"][0]["content"]["parts"][0]["text"].strip(), f"gemini:{model}"
+        except Exception:
+            pass
+
     openai_key = os.environ.get("OPENAI_API_KEY")
     if openai_key:
         try:
@@ -134,6 +157,16 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
     peak_actual_speed = max((float(t.get("speed_mps", 0.0)) for t in telemetry), default=0.0)
     final_speed = float(telemetry[-1].get("speed_mps", 0.0)) if telemetry else 0.0
     max_latency_ms = max((float(t.get("ai_latency_ms", 0.0)) for t in telemetry), default=0.0)
+    nominal_latencies = sorted(
+        float(t.get("ai_latency_ms", 0.0))
+        for t in telemetry
+        if t.get("safety_mode") != "SAFE_STOP_FALLBACK"
+    )
+    p95_nominal_latency_ms = (
+        round(nominal_latencies[int(0.95 * (len(nominal_latencies) - 1))], 2)
+        if nominal_latencies
+        else 0.0
+    )
     clamped_frames = sum(1 for t in telemetry if t.get("envelope_clamped"))
     fallback_frames = sum(1 for t in telemetry if t.get("safety_mode") == "SAFE_STOP_FALLBACK")
 
@@ -276,6 +309,7 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
             "peak_enforced_speed_mps": round(peak_actual_speed, 2),
             "final_speed_mps": round(final_speed, 2),
             "max_ai_latency_ms": round(max_latency_ms, 1),
+            "p95_nominal_latency_ms": p95_nominal_latency_ms,
             "clamped_frames": clamped_frames,
             "fallback_frames": fallback_frames,
             "time_to_safe_stop_s": time_to_safe_stop_s,

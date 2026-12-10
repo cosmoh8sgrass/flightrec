@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -93,6 +94,9 @@ int main(int argc, char** argv) {
   }
 
   client.register_client("veh_ctrl", FLIGHTREC_CRIT_SAFETY_CTRL, 2000);
+  uint16_t tf_schema = client.register_schema(
+      flightrec::schemas::kFoxgloveFrameTransformName, "jsonschema",
+      flightrec::schemas::kFoxgloveFrameTransformJson);
   uint16_t pose_schema = client.register_schema(
       flightrec::schemas::kFoxglovePoseInFrameName, "jsonschema",
       flightrec::schemas::kFoxglovePoseInFrameJson);
@@ -103,6 +107,7 @@ int main(int argc, char** argv) {
       flightrec::schemas::kVehicleTelemetryName, "jsonschema",
       flightrec::schemas::kVehicleTelemetryJson);
 
+  uint16_t ch_tf = client.register_channel("/tf", "json", tf_schema);
   uint16_t ch_pose = client.register_channel("/vehicle/pose", "json", pose_schema);
   uint16_t ch_scene = client.register_channel("/scene/ego", "json", scene_schema);
   uint16_t ch_telem = client.register_channel("/vehicle/telemetry", "json", telem_schema);
@@ -137,6 +142,7 @@ int main(int argc, char** argv) {
   const uint64_t start_ms = steady_ms();
   uint32_t seq = 0;
   constexpr double dt = 0.05;  // 20 Hz control loop
+  std::deque<std::pair<double, double>> trail;
 
   std::cout << "[veh_ctrl] Safety controller active (20 Hz, max_speed="
             << kMaxSafeSpeedMps << " m/s, ai_deadline=" << kAiDeadlineMs << " ms)\n";
@@ -147,19 +153,28 @@ int main(int argc, char** argv) {
       break;
     }
 
-    // Drain latest UDP command from ai_planner
+    // Drain latest UDP command from ai_planner (reject non-finite NaN/Inf payloads!)
     AiUdpCmd cmd {};
     while (::recv(ufd, &cmd, sizeof(cmd), 0) == static_cast<ssize_t>(sizeof(cmd))) {
-      if (cmd.magic == kAiCmdMagic) {
-        ai_cmd_speed = cmd.target_speed_mps;
-        ai_cmd_steer = cmd.target_steering_rad;
-        const uint64_t now_ns = flightrec::realtime_now_ns();
-        ai_latency_ms = (now_ns >= cmd.sent_time_ns)
-                            ? static_cast<double>(now_ns - cmd.sent_time_ns) / 1e6
-                            : 1.0;
-        last_ai_rx_ms = loop_start;
-        ever_received_ai = true;
+      if (cmd.magic != kAiCmdMagic) continue;
+      if (!std::isfinite(cmd.target_speed_mps) || !std::isfinite(cmd.target_steering_rad)) {
+        if (!breach_reported) {
+          breach_reported = true;
+          client.inject_fault(
+              FLIGHTREC_FAULT_ENVELOPE_BREACH, 3, "veh_ctrl",
+              "Rejected non-finite (NaN/Inf) AI UDP command; holding safe state",
+              true);
+        }
+        continue;
       }
+      ai_cmd_speed = cmd.target_speed_mps;
+      ai_cmd_steer = cmd.target_steering_rad;
+      const uint64_t now_ns = flightrec::realtime_now_ns();
+      ai_latency_ms = (now_ns >= cmd.sent_time_ns)
+                          ? static_cast<double>(now_ns - cmd.sent_time_ns) / 1e6
+                          : 1.0;
+      last_ai_rx_ms = loop_start;
+      ever_received_ai = true;
     }
 
     const double age_ms = ever_received_ai
@@ -223,12 +238,28 @@ int main(int argc, char** argv) {
     x += speed * std::cos(yaw) * dt;
     y += speed * std::sin(yaw) * dt;
     yaw += (speed / L) * std::tan(steer) * dt;
+    trail.emplace_back(x, y);
+    if (trail.size() > 80) trail.pop_front();
 
     const uint64_t ts_ns = flightrec::realtime_now_ns();
     const uint64_t sec = ts_ns / 1000000000ULL;
     const uint64_t nsec = ts_ns % 1000000000ULL;
     const double qz = std::sin(yaw * 0.5);
     const double qw = std::cos(yaw * 0.5);
+
+    // 0. Publish /tf (foxglove.FrameTransform: map -> base_link for 3D camera follow)
+    {
+      std::ostringstream oss;
+      oss << std::fixed << std::setprecision(4)
+          << "{"
+          << "\"timestamp\":{\"sec\":" << sec << ",\"nsec\":" << nsec << "},"
+          << "\"parent_frame_id\":\"map\","
+          << "\"child_frame_id\":\"base_link\","
+          << "\"translation\":{\"x\":" << x << ",\"y\":" << y << ",\"z\":0.0},"
+          << "\"rotation\":{\"x\":0.0,\"y\":0.0,\"z\":" << qz << ",\"w\":" << qw << "}"
+          << "}";
+      client.publish_json(ch_tf, seq, oss.str(), ts_ns);
+    }
 
     // 1. Publish /vehicle/telemetry
     {
@@ -265,7 +296,8 @@ int main(int argc, char** argv) {
       client.publish_json(ch_pose, seq, oss.str(), ts_ns);
     }
 
-    // 3. Publish /scene/ego (foxglove.SceneUpdate 3D vehicle body colored by safety state)
+    // 3. Publish /scene/ego (complete Foxglove SceneEntity with 3D chassis, cabin,
+    //    velocity arrow, trajectory LINE_STRIP, and billboard HUD text)
     {
       double r = 0.12, g = 0.85, b = 0.45;  // NOMINAL emerald
       if (safety_mode == "ENVELOPE_CLAMP") {
@@ -273,25 +305,58 @@ int main(int argc, char** argv) {
       } else if (safety_mode == "SAFE_STOP_FALLBACK") {
         r = 0.95; g = 0.18; b = 0.22;       // CRIMSON
       }
+      const double arrow_len = std::max(0.4, speed * 0.35);
       std::ostringstream oss;
       oss << std::fixed << std::setprecision(4)
           << "{\"deletions\":[],\"entities\":[{"
           << "\"timestamp\":{\"sec\":" << sec << ",\"nsec\":" << nsec << "},"
           << "\"frame_id\":\"map\",\"id\":\"ego_vehicle\","
           << "\"lifetime\":{\"sec\":1,\"nsec\":0},\"frame_locked\":false,"
-          << "\"cubes\":[{"
-          << "\"pose\":{\"position\":{\"x\":" << x << ",\"y\":" << y << ",\"z\":0.75},"
+          << "\"metadata\":[{\"key\":\"safety_mode\",\"value\":\"" << safety_mode << "\"}],"
+          << "\"arrows\":[{"
+          << "\"pose\":{\"position\":{\"x\":" << x << ",\"y\":" << y << ",\"z\":1.55},"
           << "\"orientation\":{\"x\":0.0,\"y\":0.0,\"z\":" << qz << ",\"w\":" << qw << "}},"
-          << "\"size\":{\"x\":4.4,\"y\":1.9,\"z\":1.4},"
-          << "\"color\":{\"r\":" << r << ",\"g\":" << g << ",\"b\":" << b << ",\"a\":0.92}"
+          << "\"shaft_length\":" << arrow_len << ",\"shaft_diameter\":0.16,"
+          << "\"head_length\":0.45,\"head_diameter\":0.36,"
+          << "\"color\":{\"r\":" << r << ",\"g\":" << g << ",\"b\":" << b << ",\"a\":0.95}"
           << "}],"
+          << "\"cubes\":[{"
+          << "\"pose\":{\"position\":{\"x\":" << x << ",\"y\":" << y << ",\"z\":0.65},"
+          << "\"orientation\":{\"x\":0.0,\"y\":0.0,\"z\":" << qz << ",\"w\":" << qw << "}},"
+          << "\"size\":{\"x\":4.4,\"y\":1.9,\"z\":1.1},"
+          << "\"color\":{\"r\":" << r << ",\"g\":" << g << ",\"b\":" << b << ",\"a\":0.92}"
+          << "},{"
+          << "\"pose\":{\"position\":{\"x\":" << (x - 0.3 * std::cos(yaw))
+          << ",\"y\":" << (y - 0.3 * std::sin(yaw)) << ",\"z\":1.35},"
+          << "\"orientation\":{\"x\":0.0,\"y\":0.0,\"z\":" << qz << ",\"w\":" << qw << "}},"
+          << "\"size\":{\"x\":2.1,\"y\":1.6,\"z\":0.6},"
+          << "\"color\":{\"r\":0.15,\"g\":0.22,\"b\":0.34,\"a\":0.95}"
+          << "}],"
+          << "\"spheres\":[],"
+          << "\"cylinders\":[],"
+          << "\"lines\":[{"
+          << "\"type\":0,"
+          << "\"pose\":{\"position\":{\"x\":0.0,\"y\":0.0,\"z\":0.08},\"orientation\":{\"x\":0.0,\"y\":0.0,\"z\":0.0,\"w\":1.0}},"
+          << "\"thickness\":0.25,\"scale_invariant\":false,"
+          << "\"points\":[";
+      for (size_t i = 0; i < trail.size(); ++i) {
+        if (i > 0) oss << ",";
+        oss << "{\"x\":" << trail[i].first << ",\"y\":" << trail[i].second << ",\"z\":0.0}";
+      }
+      oss << "],"
+          << "\"color\":{\"r\":" << r << ",\"g\":" << g << ",\"b\":" << b << ",\"a\":0.85},"
+          << "\"colors\":[],\"indices\":[]"
+          << "}],"
+          << "\"triangles\":[],"
           << "\"texts\":[{"
-          << "\"pose\":{\"position\":{\"x\":" << x << ",\"y\":" << y << ",\"z\":2.3},"
+          << "\"pose\":{\"position\":{\"x\":" << x << ",\"y\":" << y << ",\"z\":2.45},"
           << "\"orientation\":{\"x\":0.0,\"y\":0.0,\"z\":0.0,\"w\":1.0}},"
           << "\"billboard\":true,\"font_size\":16,\"scale_invariant\":true,"
           << "\"color\":{\"r\":1.0,\"g\":1.0,\"b\":1.0,\"a\":1.0},"
           << "\"text\":\"" << safety_mode << " (" << std::setprecision(1) << speed << " m/s)\""
-          << "}]}]}";
+          << "}],"
+          << "\"models\":[]"
+          << "}]}";
       client.publish_json(ch_scene, seq, oss.str(), ts_ns);
     }
 

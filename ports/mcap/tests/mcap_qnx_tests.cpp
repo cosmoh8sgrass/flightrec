@@ -271,14 +271,22 @@ bool test_truncated_crash_recovery(const std::string& path) {
   return true;
 }
 
-bool run_throughput_benchmark(const std::string& path) {
+bool run_throughput_benchmark(const std::string& path,
+                              mcap::Compression compression,
+                              const char* label) {
   constexpr uint32_t kMsgs = 20000;
-  const std::string payload(256, 'A');
+  // Realistic robotics JSON telemetry payload (~220 bytes) to benchmark both speed & compression
+  const std::string payload =
+      "{\"timestamp_ns\":1796909619123456789,\"x_m\":24.5123,\"y_m\":0.4128,"
+      "\"heading_rad\":0.0214,\"speed_mps\":11.8420,\"ai_cmd_speed_mps\":12.1000,"
+      "\"safe_cmd_speed_mps\":12.1000,\"steering_rad\":0.0150,\"ai_latency_ms\":4.2,"
+      "\"safety_mode\":\"NOMINAL\",\"envelope_clamped\":false,\"nearest_obstacle_m\":10.8}";
 
   mcap::McapWriter writer;
   mcap::McapWriterOptions opts("qnx-flightrec");
-  opts.compression = mcap::Compression::None;
+  opts.compression = compression;
   opts.chunkSize = 256 * 1024;
+  opts.library = "qnx-mcap/1.0 (foxglove/mcap QNX 8.0 port)";
 
   auto st = writer.open(path, opts);
   CHECK(st.ok(), "benchmark writer.open failed");
@@ -304,10 +312,22 @@ bool run_throughput_benchmark(const std::string& path) {
   const auto end = std::chrono::steady_clock::now();
   const double secs =
       std::chrono::duration<double>(end - start).count();
-  const double mb = (static_cast<double>(kMsgs) * payload.size()) / (1024.0 * 1024.0);
-  std::cout << "  [BENCH] Wrote " << kMsgs << " x 256B msgs in "
-            << (secs * 1000.0) << " ms (" << static_cast<uint64_t>(kMsgs / secs)
-            << " msg/s, " << (mb / secs) << " MB/s)\n";
+
+  FILE* f = std::fopen(path.c_str(), "rb");
+  long disk_bytes = 0;
+  if (f) {
+    std::fseek(f, 0, SEEK_END);
+    disk_bytes = std::ftell(f);
+    std::fclose(f);
+  }
+  const double raw_bytes = static_cast<double>(kMsgs) * static_cast<double>(payload.size());
+  const double mb = raw_bytes / (1024.0 * 1024.0);
+  const double ratio = (disk_bytes > 0) ? (raw_bytes / static_cast<double>(disk_bytes)) : 1.0;
+  std::cout << "  [BENCH:" << label << "] " << kMsgs << " x " << payload.size()
+            << "B msgs in " << (secs * 1000.0) << " ms ("
+            << static_cast<uint64_t>(kMsgs / secs) << " msg/s, "
+            << (mb / secs) << " MB/s, file=" << (disk_bytes / 1024)
+            << " KiB, ratio=" << ratio << "x)\n";
   std::remove(path.c_str());
   return true;
 }
@@ -347,9 +367,22 @@ int main() {
   run_test("Crash-Truncated File Linear Recovery", []() {
     return test_truncated_crash_recovery("/tmp/qnx_mcap_trunc.mcap");
   });
-  run_test("MCAP Write Throughput Benchmark", []() {
-    return run_throughput_benchmark("/tmp/qnx_mcap_bench.mcap");
+  run_test("MCAP Write Throughput Benchmark (None)", []() {
+    return run_throughput_benchmark("/tmp/qnx_mcap_bench_none.mcap",
+                                    mcap::Compression::None, "none");
   });
+#if !defined(MCAP_COMPRESSION_NO_LZ4)
+  run_test("MCAP Write Throughput & Ratio Benchmark (LZ4)", []() {
+    return run_throughput_benchmark("/tmp/qnx_mcap_bench_lz4.mcap",
+                                    mcap::Compression::Lz4, "lz4");
+  });
+#endif
+#if !defined(MCAP_COMPRESSION_NO_ZSTD)
+  run_test("MCAP Write Throughput & Ratio Benchmark (Zstd)", []() {
+    return run_throughput_benchmark("/tmp/qnx_mcap_bench_zstd.mcap",
+                                    mcap::Compression::Zstd, "zstd");
+  });
+#endif
 
   std::cout << "\nSummary: " << g_passed << " passed, " << g_failed
             << " failed.\n";

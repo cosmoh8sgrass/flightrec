@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Dict, Optional, Set, Tuple
 
+from llm_planner import UdpCommandStreamer, interpret_prompt
 from mcap_reader_pure import read_mcap_file
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -288,7 +289,15 @@ class FoxgloveBridgeServer:
             await asyncio.sleep(1.0)
 
 
-def start_dashboard_http_server(dashboard_dir: Path, http_port: int, report_json: Optional[Path]) -> None:
+def start_dashboard_http_server(
+    dashboard_dir: Path,
+    http_port: int,
+    report_json: Optional[Path],
+    qnx_host: str = "127.0.0.1",
+    qnx_udp_port: int = 15555,
+) -> None:
+    udp_streamer = UdpCommandStreamer(qnx_host, qnx_udp_port)
+
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(dashboard_dir), **kwargs)
@@ -304,10 +313,76 @@ def start_dashboard_http_server(dashboard_dir: Path, http_port: int, report_json
                 return
             super().do_GET()
 
+        def _origin_allowed(self) -> bool:
+            origin = self.headers.get("Origin", "")
+            if not origin:
+                return True  # Non-browser CLI callers (curl / tests)
+            allowed = {
+                f"http://127.0.0.1:{http_port}",
+                f"http://localhost:{http_port}",
+            }
+            return origin in allowed
+
+        def do_POST(self):
+            if not self._origin_allowed():
+                self.send_response(403)
+                self.end_headers()
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length < 0 or length > 4096:
+                    raise ValueError("Request body too large (max 4096 bytes)")
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+            except Exception as exc:
+                out = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
+
+            if self.path == "/api/prompt":
+                ctype = self.headers.get("Content-Type", "")
+                if "application/json" not in ctype.lower():
+                    out = json.dumps({"ok": False, "error": "Content-Type must be application/json"}).encode("utf-8")
+                    self.send_response(415)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.end_headers()
+                    self.wfile.write(out)
+                    return
+                try:
+                    req_obj = json.loads(raw.decode("utf-8"))
+                    prompt_text = str(req_obj.get("prompt", "")).strip()
+                    cmd = interpret_prompt(prompt_text, use_llm=True)
+                    udp_streamer.set_command(cmd)
+                    out = json.dumps({"ok": True, "command": cmd}).encode("utf-8")
+                    self.send_response(200)
+                except Exception as exc:
+                    out = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
+                    self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
+            if self.path == "/api/kill-ai":
+                udp_streamer.kill_stream()
+                out = json.dumps({"ok": True, "status": "stopped_udp_stream"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
+            self.send_response(404)
+            self.end_headers()
+
         def log_message(self, format, *args):
             pass
 
-    httpd = socketserver.TCPServer(("127.0.0.1", http_port), Handler)
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", http_port), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     print(f"[foxglove_bridge] Mission Control dashboard at http://127.0.0.1:{http_port}")
 
@@ -323,7 +398,9 @@ async def run_bridge(args: argparse.Namespace) -> None:
     if args.http_port > 0:
         dash_dir = Path(__file__).parent / "dashboard"
         report_path = Path(args.report_json) if args.report_json else None
-        start_dashboard_http_server(dash_dir, args.http_port, report_path)
+        start_dashboard_http_server(
+            dash_dir, args.http_port, report_path, args.qnx_host, args.qnx_udp_port
+        )
 
     async with server:
         if args.replay:
@@ -336,6 +413,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="QNX 8.0 /dev/flightrec -> Foxglove Studio WebSocket Bridge")
     parser.add_argument("--qnx-host", default="127.0.0.1", help="QNX target / QEMU forwarded host")
     parser.add_argument("--qnx-port", type=int, default=9876, help="QNX /dev/flightrec live mirror TCP port")
+    parser.add_argument("--qnx-udp-port", type=int, default=15555, help="QNX veh_ctrl UDP command port")
     parser.add_argument("--ws-host", default="127.0.0.1")
     parser.add_argument("--ws-port", type=int, default=8765, help="Foxglove Studio WebSocket port")
     parser.add_argument("--http-port", type=int, default=8080, help="Mission Control dashboard port (0=off)")

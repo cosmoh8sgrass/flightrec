@@ -45,7 +45,7 @@ exec qemu-system-x86_64 \
   -m 4G \
   -drive "file=${DISK_IMG},if=ide,id=drv0" \
   -kernel "${KERNEL_IFS}" \
-  -netdev "user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::9876-:9876" \
+  -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:9876-:9876,hostfwd=udp:127.0.0.1:15555-:15555" \
   -device virtio-net-pci,netdev=net0,mac=52:54:00:91:01:ea \
   -object rng-random,filename=/dev/urandom,id=rng0 \
   -device virtio-rng-pci,rng=rng0 \

@@ -43,6 +43,40 @@ inline constexpr const char* kFoxglovePoseInFrameJson = R"({
   }
 })";
 
+inline constexpr const char* kFoxgloveFrameTransformName = "foxglove.FrameTransform";
+inline constexpr const char* kFoxgloveFrameTransformJson = R"({
+  "title": "foxglove.FrameTransform",
+  "type": "object",
+  "properties": {
+    "timestamp": {
+      "type": "object",
+      "properties": {
+        "sec": { "type": "integer" },
+        "nsec": { "type": "integer" }
+      }
+    },
+    "parent_frame_id": { "type": "string" },
+    "child_frame_id": { "type": "string" },
+    "translation": {
+      "type": "object",
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" }
+      }
+    },
+    "rotation": {
+      "type": "object",
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" },
+        "w": { "type": "number" }
+      }
+    }
+  }
+})";
+
 inline constexpr const char* kFoxgloveSceneUpdateName = "foxglove.SceneUpdate";
 inline constexpr const char* kFoxgloveSceneUpdateJson = R"({
   "title": "foxglove.SceneUpdate",
@@ -59,10 +93,15 @@ inline constexpr const char* kFoxgloveSceneUpdateJson = R"({
           "id": { "type": "string" },
           "lifetime": { "type": "object" },
           "frame_locked": { "type": "boolean" },
+          "metadata": { "type": "array", "items": { "type": "object" } },
+          "arrows": { "type": "array", "items": { "type": "object" } },
           "cubes": { "type": "array", "items": { "type": "object" } },
+          "spheres": { "type": "array", "items": { "type": "object" } },
           "cylinders": { "type": "array", "items": { "type": "object" } },
           "lines": { "type": "array", "items": { "type": "object" } },
-          "texts": { "type": "array", "items": { "type": "object" } }
+          "triangles": { "type": "array", "items": { "type": "object" } },
+          "texts": { "type": "array", "items": { "type": "object" } },
+          "models": { "type": "array", "items": { "type": "object" } }
         }
       }
     }

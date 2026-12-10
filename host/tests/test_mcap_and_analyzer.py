@@ -16,6 +16,7 @@ HOST_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HOST_DIR))
 
 from ai_postmortem import analyze_mcap, render_markdown_report
+from llm_planner import AI_CMD_MAGIC, interpret_prompt, pack_ai_udp_cmd
 from foxglove_bridge import (
     FoxgloveBridgeServer,
     OP_BINARY_MESSAGE_DATA,
@@ -154,6 +155,76 @@ class TestQnxMcapAndPostmortem(unittest.TestCase):
                 writer.close()
 
         asyncio.run(_run())
+
+    def test_05_foxglove_scene_and_tf_schema_compliance(self) -> None:
+        d = self._find_smoke_dir()
+        live_files = sorted(d.glob("flightrec_live_*.mcap"))
+        if not live_files:
+            self.skipTest(f"No live MCAP in {d}")
+
+        parsed = read_mcap_file(live_files[-1])
+        topic_by_cid = {cid: ch.topic for cid, ch in parsed.channels.items()}
+        required_scene_keys = {
+            "timestamp", "frame_id", "id", "lifetime", "frame_locked",
+            "metadata", "arrows", "cubes", "spheres", "cylinders",
+            "lines", "triangles", "texts", "models",
+        }
+        tf_checked = 0
+        scene_checked = 0
+        for msg in parsed.messages:
+            topic = topic_by_cid.get(msg.channel_id)
+            if topic == "/tf":
+                obj = json.loads(msg.data.decode("utf-8"))
+                self.assertEqual(obj["parent_frame_id"], "map")
+                self.assertEqual(obj["child_frame_id"], "base_link")
+                self.assertIn("translation", obj)
+                self.assertIn("rotation", obj)
+                tf_checked += 1
+            elif topic in ("/scene/ego", "/scene/obstacles"):
+                obj = json.loads(msg.data.decode("utf-8"))
+                self.assertIn("deletions", obj)
+                self.assertIn("entities", obj)
+                for ent in obj["entities"]:
+                    missing = required_scene_keys - set(ent.keys())
+                    self.assertEqual(missing, set(), f"Missing SceneEntity keys on {topic}: {missing}")
+                scene_checked += 1
+        self.assertGreater(tf_checked, 10)
+        self.assertGreater(scene_checked, 10)
+
+    def test_06_llm_planner_prompt_and_binary_udp_packing(self) -> None:
+        c1 = interpret_prompt("floor it to 45 m/s past the pedestrian!", use_llm=False)
+        self.assertGreaterEqual(c1["target_speed_mps"], 40.0)
+
+        c2 = interpret_prompt("cruise at 36 km/h and swerve hard left", use_llm=False)
+        self.assertAlmostEqual(c2["target_speed_mps"], 10.0, places=1)
+        self.assertGreater(c2["target_steering_rad"], 0.45)
+
+        c3 = interpret_prompt("stop right now", use_llm=False)
+        self.assertEqual(c3["target_speed_mps"], 0.0)
+        self.assertEqual(c3["target_steering_rad"], 0.0)
+
+        c4 = interpret_prompt("run normal program nonstop", use_llm=False)
+        self.assertLess(c4["target_speed_mps"], 14.0)
+        self.assertEqual(c4["target_steering_rad"], 0.0)
+
+        pkt = pack_ai_udp_cmd(seq=42, target_speed_mps=45.0, target_steering_rad=-0.7, confidence=0.3)
+        self.assertEqual(len(pkt), 40)
+        magic, seq, ts, spd, steer, conf = struct.unpack("<IIQddd", pkt)
+        self.assertEqual(magic, AI_CMD_MAGIC)
+        self.assertEqual(seq, 42)
+        self.assertGreater(ts, 0)
+        self.assertAlmostEqual(spd, 45.0)
+        self.assertAlmostEqual(steer, -0.7)
+        self.assertAlmostEqual(conf, 0.3)
+
+    def test_07_ai_postmortem_latency_percentiles(self) -> None:
+        d = self._find_smoke_dir()
+        live_files = sorted(d.glob("flightrec_live_*.mcap"))
+        if not live_files:
+            self.skipTest(f"No live MCAP in {d}")
+        report = analyze_mcap(live_files[-1], use_llm=False)
+        self.assertIn("p95_nominal_latency_ms", report["metrics"])
+        self.assertGreaterEqual(report["metrics"]["p95_nominal_latency_ms"], 0.0)
 
 
 if __name__ == "__main__":

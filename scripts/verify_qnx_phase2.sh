@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Phase-2 Complete QNX SDP 8.0 Verification Sweep (run on host with SDP 8.0 + running QNX QEMU).
-# Verifies ALL 5 Stage-2 winning pillars in one command:
+# Phase-2 QNX SDP 8.0 Verification Sweep (run on host with SDP 8.0 + running QNX QEMU).
+# Verifies all 5 QNX target pillars in one command:
 #   1. Inspects $QNX_TARGET/usr/include/aarch64/syspage.h for exact CRC32/idreg macros
 #   2. Builds liblz4 + libzstd + qnx-mcap + /dev/flightrec for BOTH x86_64 AND aarch64le (LZ4+Zstd ON!)
 #   3. Compiles & runs Codelab Step 2 ASan/UBSan reproducer natively on QNX 8.0 QEMU

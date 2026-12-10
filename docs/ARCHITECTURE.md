@@ -4,8 +4,8 @@
 
 ```mermaid
 flowchart LR
-    subgraph QNX["QNX Neutrino RTOS 8.0 (x86_64 QEMU / aarch64le Pi 5)"]
-        AI["ai_planner (Untrusted / secpol sandboxed)"]
+    subgraph QNX["QNX Neutrino RTOS 8.0 (x86_64 QEMU / aarch64le)"]
+        AI["ai_planner / ai_planner_asan (Untrusted AI)"]
         PERC["perception_sim (3D Corridor & Obstacles)"]
         CTRL["veh_ctrl (SCHED_FIFO prio 24, Simplex Envelope)"]
         FR["/dev/flightrec Resource Manager (IPC prio 20)"]
@@ -18,14 +18,14 @@ flowchart LR
         PERC -- "open/devctl/write (/dev/flightrec)" --> FR
         CTRL -- "open/devctl/write (/dev/flightrec)" --> FR
         AI -. "_PULSE_CODE_DISCONNECT -> close_ocb()" .-> FR
-        FR -- "Zero-alloc push" --> RING
+        FR -- "Ring enqueue" --> RING
         RING --> WR
-        WR -- "foxglove/mcap C++17 port" --> DISK
+        WR -- "foxglove/mcap C++17 port (LZ4/Zstd)" --> DISK
     end
 
-    subgraph HOST["Host PC (Windows / macOS / Linux)"]
+    subgraph HOST["Host PC (Linux / WSL2 / macOS / Windows)"]
         BRIDGE["host/foxglove_bridge.py (foxglove.websocket.v1)"]
-        STUDIO["Foxglove Studio (3D + Plot + Log)"]
+        STUDIO["Foxglove Studio / Lichtblick (3D + Plot + State + RosOut)"]
         DASH["Mission Control Dashboard (http://127.0.0.1:8080)"]
         ANALYZER["host/ai_postmortem.py (MCAP CRC + Root-Cause AI)"]
     end
@@ -39,20 +39,20 @@ flowchart LR
 
 ## Exact QNX 8.0 Files, APIs, and Verification Evidence
 
-For hackathon reviewers verifying real QNX OS 8.0 usage:
+For reviewers verifying real QNX OS 8.0 usage:
 
 | File | QNX 8.0 APIs / Mechanisms Used | Purpose |
 | :--- | :--- | :--- |
-| [0001-qnx8-aarch64-crc32.patch](../ports/mcap/patches/0001-qnx8-aarch64-crc32.patch) | `<sys/syspage.h>`, `SYSPAGE_ENTRY(cpuinfo)->flags`, `AARCH64_CPU_FLAG_CRC32` | Upstreamable QNX 8.0 AArch64 hardware CRC32 syspage patch for `foxglove/mcap` |
-| [common.mk](../ports/mcap/common.mk) & [qnx.nto.toolchain.cmake](../ports/mcap/qnx.nto.toolchain.cmake) | `qconfig.mk`, `qmacros.mk`, `qtargets.mk`, `qcc`/`q++`, `gcc_ntox86_64`, `gcc_ntoaarch64le` | Official `qnx-ports/build-files` recursive Make + CMake cross-compilation port |
+| [common.mk](../ports/mcap/common.mk), [CMakeLists.txt](../ports/mcap/CMakeLists.txt), [qnx.nto.toolchain.cmake](../ports/mcap/qnx.nto.toolchain.cmake) | `qconfig.mk`, `qmacros.mk`, `qtargets.mk`, `qcc`/`q++`, `gcc_ntox86_64`, `gcc_ntoaarch64le`, `-march=armv8-a+crc` | Official `qnx-ports/build-files` recursive Make + CMake cross-compilation port exporting relocatable `mcap::mcap` and `mcap.pc` |
+| [qnx_mcap_info.cpp](../ports/mcap/tools/qnx_mcap_info.cpp) & [mcap_qnx_tests.cpp](../ports/mcap/tests/mcap_qnx_tests.cpp) | `mcap::TypedRecordReader`, `LZ4Reader`/`ZStdReader`, `SYSPAGE_ENTRY(qtime)->cycles_per_sec`, `_syspage_ptr->num_cpu` | Native QNX 8.0 MCAP inspector, real IEEE CRC32 chunk verifier, and compression benchmark suite |
 | [protocol.h](../flightrec/include/flightrec/protocol.h) | `<devctl.h>`, `__DIOT`, `__DIOF`, `__DIOTF`, `__DION` | 8 typed QNX `devctl()` IPC commands (`DCMD_FLIGHTREC_*`) |
-| [resmgr_qnx.cpp](../flightrec/daemon/resmgr_qnx.cpp) | `dispatch_create_channel`, `resmgr_attach`, `iofunc_func_init`, `iofunc_attr_init`, `IOFUNC_OCB_T`, `iofunc_funcs_t` (`ocb_calloc`/`ocb_free`), `resmgr_msgread`, `SETIOV`, `_RESMGR_NPARTS`, `io_funcs.close_ocb` (`_PULSE_CODE_DISCONNECT`), `pulse_attach`, `message_connect`, `SIGEV_PULSE_INIT`, `timer_create(CLOCK_MONOTONIC)`, `pthread_setschedparam(SCHED_FIFO)`, `SYSPAGE_ENTRY(qtime)->cycles_per_sec` | Native QNX 8.0 `/dev/flightrec` Resource Manager with kernel-guaranteed client crash detection & 100 ms watchdog timer pulse |
-| [mcap_sink.cpp](../flightrec/daemon/mcap_sink.cpp) | `mcap::IWritable` (`DurableFileWriter` + `fsync()`), `pthread_setschedparam(SCHED_FIFO)`, `_syspage_ptr->num_cpu` | Decoupled lower-priority MCAP serialization & crash-safe black-box snapshot sealing |
-| [flightrec.secpol](../flightrec/qnx/flightrec.secpol) | `type`, `allow_attach`, `pathspace`, `prio`, `channel_connect`, `nonroot` (`secpolcompile` / `secpolpush`) | Least-privilege QNX 8.0 security policy isolating `ai_planner_t` |
-| [flightrec.build](../flightrec/qnx/flightrec.build) | `mkifs` startup script, `waitfor /dev/flightrec` | Target image integration snippet for QNX 8.0 QEMU / Pi 5 |
+| [resmgr_qnx.cpp](../flightrec/daemon/resmgr_qnx.cpp) | `dispatch_create_channel`, `resmgr_attach`, `iofunc_func_init`, `iofunc_attr_init`, `IOFUNC_OCB_T`, `iofunc_funcs_t` (`ocb_calloc`/`ocb_free`), `resmgr_msgread`, `SETIOV`, `_RESMGR_NPARTS`, `io_funcs.close_ocb` (`_PULSE_CODE_DISCONNECT`), `pulse_attach`, `message_connect`, `SIGEV_PULSE_INIT`, `timer_create(CLOCK_MONOTONIC)`, `pthread_setschedparam(SCHED_FIFO)`, `ClockCycles()`, `SYSPAGE_ENTRY(qtime)->cycles_per_sec` | Native QNX 8.0 `/dev/flightrec` Resource Manager with kernel-guaranteed client crash detection, handler+enqueue timing, and 100 ms watchdog timer pulse |
+| [mcap_sink.cpp](../flightrec/daemon/mcap_sink.cpp) | `mcap::IWritable` (`DurableFileWriter` + `fsync()`), `pthread_setschedparam(SCHED_FIFO)`, `_syspage_ptr->num_cpu` | Decoupled lower-priority MCAP serialization & pre/post-trigger crash-safe black-box snapshot sealing |
+| [flightrec.secpol](../flightrec/qnx/flightrec.secpol) & [secpol_verify.cpp](../flightrec/qnx/secpol_verify.cpp) | `type`, `allow_attach`, `pathspace`, `priority`, `channel connect`, `nonroot` (`secpolcompile` / `secpolpush`) | Reference least-privilege QNX 8.0 security policy (`secpolcompile` verified; designed to confine `ai_planner_t` when pushed at boot; file access is governed by POSIX ownership/permissions) |
+| [flightrec.build](../flightrec/qnx/flightrec.build) | `mkifs` startup script, `waitfor /dev/flightrec` | Reference IFS buildfile snippet for QNX 8.0 target integration (untested at boot in QSTI) |
 
 ## Why a Real-Time OS (QNX 8.0) Is Essential
 
-1. **Deterministic Priority Isolation:** Telemetry disk writes (`fsync()`, chunk CRC32, compression) run at lower `SCHED_FIFO` priority (`10`) behind a pre-allocated ring buffer, so filesystem I/O never preempts `/dev/flightrec` IPC ingestion (`20`) or the `veh_ctrl` safety loop (`24`).
-2. **Microkernel-Guaranteed Crash Capture:** When an untrusted AI process crashes (`kill -9` / `SIGSEGV`), QNX Neutrino delivers `_PULSE_CODE_DISCONNECT` directly to `/dev/flightrec`'s `close_ocb`, sealing an uncorrupted `.mcap` snapshot of the rolling pre-fault window while `veh_ctrl` keeps running untouched.
-3. **Least-Privilege Confinement:** QNX `secpol` guarantees a compromised AI process cannot touch raw hardware, elevate scheduling priority, or tamper with sealed `/data/flightrec/*.mcap` evidence files.
+1. **Decoupled Priority Isolation:** Telemetry disk writes (`fsync()`, chunk CRC32, LZ4/Zstd compression) run on a lower-priority `SCHED_FIFO` writer thread (`10`) behind a pre-allocated mutex-guarded ring buffer, keeping slow filesystem I/O off the `/dev/flightrec` IPC handler (`20`) and the `veh_ctrl` safety loop (`24`).
+2. **Microkernel-Guaranteed Crash Capture:** When an untrusted AI process terminates abruptly (AddressSanitizer abort, `SIGSEGV`, or `kill -9`), QNX Neutrino delivers `_PULSE_CODE_DISCONNECT` directly to `/dev/flightrec`'s `close_ocb`, sealing an `fsync()`-durable `.mcap` snapshot of the rolling pre-fault and post-fault window while `veh_ctrl` stays alive and smoothly stops the vehicle.
+3. **Composable Least-Privilege Boundary:** The compiled `flightrec.secpol` (`secpol.bin`) gives integrators a boot-time QNX security policy confining `ai_planner_t` to connecting only to `flightrec_t:channel` while denying pathspace attach and elevated `priority` ranges.

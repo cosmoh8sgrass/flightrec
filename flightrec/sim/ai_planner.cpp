@@ -1,12 +1,13 @@
 // Untrusted AI Trajectory Planner with deterministic fault-injection modes.
 // Sends control commands via UDP to veh_ctrl AND logs every decision to
-// /dev/flightrec. Supports scripted runaway, stall, crash (kill -9 / _exit),
-// and full sequence modes for repeatable hackathon demos & automated tests.
+// /dev/flightrec. Supports runaway, stall, real SIGSEGV crash, real ASan
+// heap-buffer-overflow (`asan` / `sequence-asan`), and full sequence modes.
 
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
@@ -39,11 +40,46 @@ struct AiUdpCmd {
 
 constexpr uint32_t kAiCmdMagic = 0x4149434Du;
 
+struct PlannerTelemetryBuf {
+  uint32_t channel;
+  char     label[16];
+};
+
+__attribute__((noinline)) void trigger_heap_overflow(const char* payload) {
+  auto* volatile pkt = new PlannerTelemetryBuf();
+  pkt->channel = 1;
+  const char* volatile src = payload;
+  const size_t len = std::strlen(const_cast<const char*>(src));
+  // Intentional 5-byte heap-buffer-overflow (21 bytes into 16-byte label field,
+  // overflowing past the 20-byte allocation). Under AddressSanitizer or QNX
+  // librcheck, this aborts the process immediately and triggers a genuine
+  // microkernel _PULSE_CODE_DISCONNECT in /dev/flightrec.
+  std::memcpy(const_cast<char*>(pkt->label), const_cast<const char*>(src), len);
+  std::fprintf(stderr,
+               "[ai_planner] Overflow wrote channel=%u label=%.16s "
+               "(no sanitizer active; raising SIGSEGV)\n",
+               pkt->channel, const_cast<const char*>(pkt->label));
+  delete pkt;
+  std::fflush(stdout);
+  std::fflush(stderr);
+  std::signal(SIGSEGV, SIG_DFL);
+  std::raise(SIGSEGV);
+}
+
+[[noreturn]] void trigger_real_sigsegv() {
+  std::fflush(stdout);
+  std::fflush(stderr);
+  std::signal(SIGSEGV, SIG_DFL);
+  std::raise(SIGSEGV);
+  _exit(139);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   std::string device_path;
-  std::string fault_mode = "sequence";  // none | runaway | stall | crash | sequence
+  // Modes: none | runaway | stall | crash | asan | sequence | sequence-asan
+  std::string fault_mode = "sequence";
   int fault_after_ms = 2000;
   int duration_ms = 6000;
   int udp_port = 15555;
@@ -111,18 +147,26 @@ int main(int argc, char** argv) {
       fault_mode = "none";
       continue;
     } else if (fault_mode == "crash" && elapsed >= fault_after_ms) {
-      std::cerr << "[ai_planner] Simulating abrupt AI runtime crash (_exit(139), no unregister)!\n";
-      // Abrupt termination without calling client.disconnect(true):
+      std::cerr << "[ai_planner] Raising real SIGSEGV (no graceful unregister)!\n";
+      // Abrupt signal crash without calling client.disconnect(true):
       // QNX kernel immediately delivers _PULSE_CODE_DISCONNECT to /dev/flightrec!
+      trigger_real_sigsegv();
+    } else if (fault_mode == "asan" && elapsed >= fault_after_ms) {
+      std::cerr << "[ai_planner] Triggering intentional heap-buffer-overflow for AddressSanitizer!\n";
       std::fflush(stdout);
       std::fflush(stderr);
-      _exit(139);
-    } else if (fault_mode == "sequence") {
+      trigger_heap_overflow("QNX8_AI_OVERFLOW_DATA");
+    } else if (fault_mode == "sequence" || fault_mode == "sequence-asan") {
       if (elapsed >= fault_after_ms + 1500) {
-        std::cerr << "[ai_planner] Sequence phase 3: fatal abrupt crash (_exit(139))!\n";
-        std::fflush(stdout);
-        std::fflush(stderr);
-        _exit(139);
+        if (fault_mode == "sequence-asan") {
+          std::cerr << "[ai_planner] Sequence phase 3: triggering intentional heap-buffer-overflow (ASan)!\n";
+          std::fflush(stdout);
+          std::fflush(stderr);
+          trigger_heap_overflow("QNX8_AI_OVERFLOW_DATA");
+        } else {
+          std::cerr << "[ai_planner] Sequence phase 3: raising real SIGSEGV!\n";
+          trigger_real_sigsegv();
+        }
       } else if (elapsed >= fault_after_ms) {
         target_speed = 42.5;
         target_steer = 0.72;

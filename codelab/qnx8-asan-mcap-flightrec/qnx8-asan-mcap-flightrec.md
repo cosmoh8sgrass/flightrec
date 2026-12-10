@@ -1,9 +1,9 @@
 id: qnx8-asan-mcap-flightrec
 title: Catching Memory Bugs & Crashes in QNX 8.0 Resource Managers with ASan, UBSan & Foxglove MCAP
-summary: Learn how to instrument QNX 8.0 C/C++ resource managers with AddressSanitizer and UBSan in QEMU, detect abrupt client crashes via microkernel disconnect pulses, and seal crash-safe Foxglove MCAP flight recordings.
-categories: Debugging, Real-Time Systems
+summary: Learn how to instrument QNX 8.0 C/C++ processes with AddressSanitizer and UBSan in QEMU, detect abrupt ASan/SIGSEGV crashes via microkernel disconnect pulses, and seal LZ4-compressed Foxglove MCAP black-box recordings.
+categories: Debugging, Porting & Open Source
 tags: intermediate
-platforms: QEMU, Raspberry Pi 5
+platforms: QEMU, Ubuntu, Windows (WSL)
 published: 2026-12-10
 featured: false
 status: published
@@ -15,90 +15,94 @@ feedback_link: https://github.com/qnx/codelabs/issues
 ## Overview
 Duration: 3:00
 
-Safety-critical robotics and automotive software on **QNX OS 8.0** relies on isolated user-space processes communicating through **resource managers** (`/dev/*`). Even with microkernel fault isolation, two classic engineering failures silently ruin field deployments:
+Safety-critical robotics and automotive software on **QNX OS 8.0** relies on isolated user-space processes communicating through **resource managers** (`/dev/*`). Even with microkernel fault isolation, two engineering failures regularly ruin field deployments:
 
-1. **Memory corruption** (out-of-bounds reads, stack/heap overflows, undefined shifts) inside C/C++ drivers or clients.
-2. **Silent telemetry loss when an untrusted process crashes** (`SIGSEGV` / `kill -9`), leaving half-written log files with no record of what happened right before the fault.
+1. **Memory corruption** (out-of-bounds writes, heap overflows, undefined integer arithmetic) inside C/C++ clients or services.
+2. **Silent telemetry loss when an untrusted process dies abruptly** (via AddressSanitizer abort, `SIGSEGV`, or `kill -9`), leaving half-written logs with no record of the moments leading up to the crash.
 
 In this codelab, you will use **QNX SDP 8.0** in **QEMU** (no physical board required) to:
 
-- Compile a QNX 8.0 resource manager and client with **AddressSanitizer (`-fsanitize=address`)** and **UndefinedBehaviorSanitizer (`-fsanitize=undefined`)** using `qcc`/`q++`.
-- Trigger an intentional out-of-bounds bug and interpret the live QNX ASan report.
-- Catch an abrupt client crash (`SIGSEGV` / `kill -9`) inside a QNX resource manager via `io_funcs.close_ocb` (driven by the Neutrino kernel's `_PULSE_CODE_DISCONNECT`).
-- Seal a crash-safe, CRC32-verified **Foxglove MCAP** black-box flight recording and inspect it in **Foxglove Studio**.
+- Instrument a QNX 8.0 C++17 binary with **AddressSanitizer (`-fsanitize=address`)** and **UndefinedBehaviorSanitizer (`-fsanitize=undefined`)** using `q++`, including the two QNX-specific steps required on target (`-lasan -lubsan` and `on -ad`) plus two no-runtime alternatives (`-fsanitize-undefined-trap-on-error` and QNX `librcheck`).
+- Build and install the **[Foxglove MCAP](https://github.com/foxglove/mcap)** QNX 8.0 port (`ports/mcap`) with **LZ4 + Zstd** chunk compression and verify it with `mcap_qnx_tests` and `qnx_mcap_info --verify-crc`.
+- Connect an **ASan-instrumented AI planner** (`ai_planner_asan`) to a native QNX 8.0 **`/dev/flightrec` resource manager**: trigger a live heap-buffer-overflow so **ASan kills the planner**, watch the Neutrino kernel deliver `_PULSE_CODE_DISCONNECT` into `io_funcs.close_ocb`, and inspect the sealed `.mcap` black-box recording in 3D.
 
 ### What you'll need
 
-- A **myQNX** account with a free non-commercial **[QNX Everywhere](https://www.qnx.com/products/everywhere/)** SDP 8.0 license.
-- An Ubuntu 22.04/24.04 Linux host or **Windows 11 with WSL2 (Ubuntu)** and QEMU (`qemu-system-x86_64`).
-- Basic familiarity with C/C++17, CMake or Make, and SSH.
-- Optional: **[Foxglove Studio](https://foxglove.dev/download)** (free desktop/web app) to inspect `.mcap` recordings in 3D.
+- A **myQNX** account with a free non-commercial **[QNX Everywhere](https://www.qnx.com/products/everywhere/)** SDP 8.0 license *(see the official [Get a Non-Commercial QNX License](https://qnx.github.io/codelabs/) codelab)*.
+- An Ubuntu 22.04/24.04 Linux host or **Windows 11 with WSL2 (Ubuntu)** and QEMU (`qemu-system-x86_64`) *(see the official [QSTI QEMU on Ubuntu](https://qnx.github.io/codelabs/) or [QSTI QEMU on WSL](https://qnx.github.io/codelabs/) codelabs)*.
+- Host tools: `git`, `cmake`, `make`, `python3`, `curl`, `openssh-client`, `lz4`, `zstd`.
+- Optional: **[Foxglove Studio](https://foxglove.dev/download)** or **[Lichtblick](https://github.com/lichtblick-suite/lichtblick)** to open the sealed `.mcap` recordings in 3D.
 
 ---
 
-## Step 1: Prepare Your QNX 8.0 SDP & QEMU Target
+## Step 1: Clone the Repository & Boot QNX 8.0 in QEMU
 Duration: 8:00
 
-First, activate your QNX SDP 8.0 toolchain environment on your Linux/WSL2 host:
+Clone the `qnx-mcap` repository and activate your QNX SDP 8.0 environment on your Linux/WSL2 host:
 
 ```bash
+git clone https://github.com/cosmoh8sgrass/qnx.git
+cd qnx
+
 source ~/qnx800/qnxsdp-env.sh
 q++ --version
 ```
 
 You should see GCC 12.x targeting QNX Neutrino 8.0 (`q++`).
 
-Next, create and boot an x86\_64 QEMU target image (if you do not already have a QSTI QEMU image):
+Next, generate a QNX 8.0 `x86_64` QEMU image with your SSH public key baked in for `root` (skip this if you already have a QSTI image with root SSH access):
 
 ```bash
-mkdir -p ~/qnx-qemu && cd ~/qnx-qemu
-# Root SSH login needs a key baked into the image (deploy_and_demo_qnx.sh uses it)
+mkdir -p ~/qnx-qemu
 [ -f ~/.ssh/id_ed25519.pub ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
-mkqnximage --type=qemu --arch=x86_64 --ssh-ident=$HOME/.ssh/id_ed25519.pub --build
+(cd ~/qnx-qemu && mkqnximage --type=qemu --arch=x86_64 --ssh-ident="$HOME/.ssh/id_ed25519.pub" --build)
 ```
 
-Launch QEMU with SSH (`2222 -> 22`) and live telemetry (`9876 -> 9876`) port forwarding:
+Launch QNX 8.0 in **Terminal 1** using the verified repository launcher (`scripts/run_qemu_qnx.sh`), which forwards localhost SSH (`2222 -> 22`), live Foxglove mirror (`9876 -> 9876`), and planner UDP (`15555 -> 15555`), enables KVM with the proper `host-phys-bits-limit` (39 on Intel, 40 on AMD), and attaches `virtio-rng-pci` for entropy:
+
+```bash
+./scripts/run_qemu_qnx.sh ~/qnx-qemu
+```
+
+<details>
+<summary>Equivalent manual QEMU command (Intel KVM host)</summary>
 
 ```bash
 qemu-system-x86_64 \
-  --enable-kvm -cpu host \
+  --enable-kvm -cpu host,host-phys-bits-limit=39 \
   -smp 4 -m 4G \
-  -drive file=output/disk-qemu.vmdk,if=ide,id=drv0 \
-  -kernel output/ifs.bin \
-  -netdev user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::9876-:9876 \
-  -device virtio-net-pci,netdev=net0 \
+  -drive file=$HOME/qnx-qemu/output/disk-qemu.vmdk,if=ide,id=drv0 \
+  -kernel $HOME/qnx-qemu/output/ifs.bin \
+  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:9876-:9876,hostfwd=udp:127.0.0.1:15555-:15555 \
+  -device virtio-net-pci,netdev=net0,mac=52:54:00:91:01:ea \
+  -object rng-random,filename=/dev/urandom,id=rng0 \
+  -device virtio-rng-pci,rng=rng0 \
   -nographic -serial mon:stdio
 ```
 
-> **Note:** On WSL2 without `/dev/kvm` permissions, omit `--enable-kvm` and pass `-cpu qemu64`. Verify connectivity from a second terminal with `ssh -p 2222 qnxuser@127.0.0.1 uname -a`.
+</details>
+
+From **Terminal 2**, verify SSH connectivity as `root`:
+
+```bash
+ssh -p 2222 root@127.0.0.1 uname -a
+# Expected: QNX noname 8.0.0 ... x86pc x86_64
+```
 
 ---
 
 ## Step 2: Instrument a QNX 8.0 Binary with AddressSanitizer & UBSan
 Duration: 10:00
 
-`qcc` and `q++` accept `-fsanitize=address,undefined`. The sanitizer runtimes, `libasan.so.8` and `libubsan.so.1`, come with the SDP package **`com.qnx.qnx800.target.tools.cpp`** (version 12.2.0.01008 or later). Check that your installation has them, and install or update that package in the QNX Software Center if it does not:
+`qcc` and `q++` accept `-fsanitize=address,undefined`. The sanitizer runtimes, `libasan.so.8` and `libubsan.so.1`, ship in the SDP package **`com.qnx.qnx800.target.tools.cpp`** (version `12.2.0.01008` or later). Verify they are installed:
 
 ```bash
-ls $QNX_TARGET/x86_64/lib/libasan.so.8 $QNX_TARGET/x86_64/lib/libubsan.so.1
+ls "$QNX_TARGET/x86_64/lib/libasan.so.8" "$QNX_TARGET/x86_64/lib/libubsan.so.1"
 ```
 
-The companion `buggy_sensor.cpp` in this folder simulates a malformed telemetry packet overflowing a fixed label field. With `--ubsan` it triggers a signed integer overflow instead:
+The companion reproducer at `codelab/qnx8-asan-mcap-flightrec/buggy_sensor.cpp` simulates a malformed telemetry packet overflowing a 16-byte `label` field (and triggers a signed integer overflow with `--ubsan`):
 
 ```cpp
-// Codelab Step 2 companion reproducer:
-//   - Default: intentional 5-byte heap-buffer-overflow trapped by AddressSanitizer
-//   - `--ubsan`: intentional signed integer overflow trapped by UBSan
-//
-// Build for QNX 8.0 x86_64:
-//   q++ -Vgcc_ntox86_64 -std=c++17 -g -O1 -fsanitize=address,undefined \
-//       -fno-omit-frame-pointer buggy_sensor.cpp -o buggy_sensor_asan -lasan -lubsan   (run: on -ad ./buggy_sensor_asan)
-
-#include <climits>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-
 struct TelemetryPacket {
   uint32_t channel;
   char     label[16];
@@ -106,9 +110,8 @@ struct TelemetryPacket {
 
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "--ubsan") == 0) {
-    // Intentional signed integer overflow (trapped by -fsanitize=undefined)
     volatile int32_t tick_us = INT32_MAX - 10;
-    int32_t next_tick = tick_us + 50;
+    int32_t next_tick = tick_us + 50; // signed overflow (UBSan)
     std::printf("Next tick=%d\n", next_tick);
     return 0;
   }
@@ -118,8 +121,7 @@ int main(int argc, char** argv) {
 
   auto* pkt = new TelemetryPacket();
   pkt->channel = 1;
-  // Intentional heap-buffer-overflow (21 bytes into 16-byte label field,
-  // overflowing 5 bytes past the 20-byte TelemetryPacket allocation)
+  // Intentional 5-byte heap-buffer-overflow (21 bytes into 16-byte label)
   std::memcpy(pkt->label, incoming, len);
   std::printf("Channel %u label=%.16s\n", pkt->channel, pkt->label);
   delete pkt;
@@ -127,24 +129,31 @@ int main(int argc, char** argv) {
 }
 ```
 
-Cross-compile with ASan + UBSan for QNX 8.0 `x86_64`. Two things differ from Linux, and both showed up on a real QNX OS 8.0 target:
+Two details differ from Linux when running ASan on a real QNX OS 8.0 target:
 
-- `q++` does not link the sanitizer runtimes for you. Without `-lasan -lubsan` the link fails with `undefined reference to '__asan_init'`.
-- The QNX ASan runtime will not start with address-space layout randomization on (`This sanitizer is not compatible with enabled ASLR`). Launch the binary with `on -ad`, which starts it with ASLR disabled.
+1. **`q++` does not implicitly link sanitizer runtimes.** Without `-lasan -lubsan`, linking fails with `undefined reference to '__asan_init'`.
+2. **QNX's ASan runtime refuses to start under ASLR** (`This sanitizer is not compatible with enabled ASLR`). Launch the binary with **`on -ad`** to disable ASLR for that process.
+
+Cross-compile, deploy, and run both the overflow and clean control checks:
 
 ```bash
-q++ -Vgcc_ntox86_64 -std=c++17 -g -O1 \
-    -fsanitize=address,undefined -fno-omit-frame-pointer \
-    buggy_sensor.cpp -o buggy_sensor_asan -lasan -lubsan
+cd codelab/qnx8-asan-mcap-flightrec
+make QNX=1 buggy_sensor_asan
 
 scp -P 2222 buggy_sensor_asan \
-    $QNX_TARGET/x86_64/lib/libasan.so.8 $QNX_TARGET/x86_64/lib/libubsan.so.1 \
+    "$QNX_TARGET/x86_64/lib/libasan.so.8" \
+    "$QNX_TARGET/x86_64/lib/libubsan.so.1" \
     root@127.0.0.1:/tmp/
-ssh -p 2222 root@127.0.0.1 \
-    'cd /tmp && LD_LIBRARY_PATH=/tmp:/usr/lib:/lib on -ad ./buggy_sensor_asan'
+
+ssh -p 2222 root@127.0.0.1 '
+  cd /tmp && export LD_LIBRARY_PATH=/tmp:/usr/lib:/lib
+  on -ad ./buggy_sensor_asan SHORT          # in-bounds control: exits 0
+  on -ad ./buggy_sensor_asan                # 21-byte overflow: ASan aborts
+  on -ad ./buggy_sensor_asan --ubsan        # signed overflow: UBSan reports
+'
 ```
 
-Output from QNX OS 8.0 x86_64 in QEMU (Dec 10 2026), shadow map trimmed:
+Verified output from QNX OS 8.0 `x86_64` in QEMU (Dec 10, 2026, shadow map trimmed):
 
 ```text
 =================================================================
@@ -166,93 +175,90 @@ SUMMARY: AddressSanitizer: heap-buffer-overflow (/data/var/tmp/libasan.so.8+0x28
 ==1126421==ABORTING
 ```
 
-ASan stops the process at the 21-byte write into the 20-byte `TelemetryPacket`, before the bad label is printed; the rest of the system keeps running. The target has no symbolizer, so frames are printed as offsets. Resolve them on the host with the cross `addr2line`:
+Because the target lacks `llvm-symbolizer`, resolve the printed `+0x...` offsets on your host using the QNX cross `addr2line`:
 
 ```bash
 ntox86_64-addr2line -Cfpe buggy_sensor_asan 0x18b0 0x17bc
-# main at buggy_sensor.cpp:35   <- the memcpy
-# main at buggy_sensor.cpp:31   <- the new TelemetryPacket
+# main at buggy_sensor.cpp:35   <- std::memcpy
+# main at buggy_sensor.cpp:31   <- new TelemetryPacket
 ```
 
-The same binary with `--ubsan` reports the overflow and carries on, because UBSan recovers by default:
+And the `--ubsan` run reports the signed integer overflow:
 
 ```text
-# on -ad ./buggy_sensor_asan --ubsan
 buggy_sensor.cpp:23:35: runtime error: signed integer overflow: 2147483637 + 50 cannot be represented in type 'int'
 Next tick=-2147483609
 ```
 
-Add `-fno-sanitize-recover=undefined` to make UBSan abort instead.
+*(Pass `-fno-sanitize-recover=undefined` if you want UBSan to abort instead of continuing.)*
 
-### No sanitizer runtime? Two checks that need none
+### No sanitizer runtime? Two checks that ship in every SDP 8.0
 
-If you cannot install the runtime, two checks still work on every SDP 8.0 installation. `make QNX=1 buggy_sensor_ubsan buggy_sensor` builds both binaries below (plain `make QNX=1` also builds the ASan one).
+If `com.qnx.qnx800.target.tools.cpp` is not installed, build the two runtime-free targets (`make QNX=1 buggy_sensor_ubsan buggy_sensor`):
 
-**UBSan in trap mode.** `-fsanitize-undefined-trap-on-error` compiles each check into a trap instruction, so no `libubsan.so` is needed; a violation raises `SIGILL`:
-
-```bash
-q++ -Vgcc_ntox86_64 -std=c++17 -g -O1 -fsanitize=undefined -fsanitize-undefined-trap-on-error \
-    buggy_sensor.cpp -o buggy_sensor_ubsan
-```
-
-**`librcheck`**, QNX's malloc-checking library, ships with every SDP 8.0 (`$QNX_TARGET/x86_64/usr/lib/librcheck.so.1`). Build the reproducer without instrumentation and preload the library; `MALLOC_CKACCESS=1` checks `memcpy`/`str*` calls against the real allocation size, and `MALLOC_ACTION=1` aborts on the first error:
-
-```bash
-q++ -Vgcc_ntox86_64 -std=c++17 -g -O0 buggy_sensor.cpp -o buggy_sensor
-scp -P 2222 buggy_sensor buggy_sensor_ubsan "$QNX_TARGET/x86_64/usr/lib/librcheck.so.1" root@127.0.0.1:/tmp/
-```
-
-Output from QNX OS 8.0 x86_64 in QEMU (Dec 10 2026):
-
-```text
-# cd /tmp && ln -sf librcheck.so.1 librcheck.so && export LD_LIBRARY_PATH=/tmp
-# ./buggy_sensor                       # no checking: the overflow goes unnoticed
-Channel 1 label=QNX8_OVERFLOW_PA
-exit status 0
-# ./buggy_sensor_ubsan --ubsan         # signed overflow -> trap
-Illegal instruction (core dumped)
-exit status 132
-# LD_PRELOAD=librcheck.so MALLOC_FILLAREA=1 MALLOC_CKACCESS=1 MALLOC_ACTION=1 ./buggy_sensor SHORT
-Channel 1 label=SHORT                  # in-bounds control run is clean
-exit status 0
-# LD_PRELOAD=librcheck.so MALLOC_FILLAREA=1 MALLOC_CKACCESS=1 MALLOC_ACTION=1 ./buggy_sensor
-Abort (core dumped)                    # stopped inside memcpy, before the bad label is printed
-exit status 134
-```
-
-`scripts/verify_qnx_phase2.sh` runs the ASan path when `libasan.so.8` is in `$QNX_TARGET`, and these two checks otherwise.
+1. **UBSan trap mode** (`-fsanitize=undefined -fsanitize-undefined-trap-on-error`): emits hardware trap instructions (`SIGILL`, exit `132`) with no `libubsan.so`.
+2. **QNX `librcheck`** (`$QNX_TARGET/x86_64/usr/lib/librcheck.so.1`): preload QNX's built-in heap checker (`LD_PRELOAD=librcheck.so MALLOC_FILLAREA=1 MALLOC_CKACCESS=1 MALLOC_ACTION=1 ./buggy_sensor`), which aborts inside `memcpy` (exit `134`) while `SHORT` exits `0`.
 
 ### Useful `ASAN_OPTIONS` on QNX 8.0
 
 | Option | Effect on QNX 8.0 Target |
 | :--- | :--- |
-| `halt_on_error=1` | Stop on the first memory violation instead of continuing |
+| `abort_on_error=1` | Terminate via `abort()` (`SIGABRT`) instead of `_exit(1)` so QNX `dumper` can capture a core file |
 | `detect_stack_use_after_return=1` | Catch dangling pointers to popped stack frames |
 | `log_path=/tmp/asan.log` | Persist sanitizer diagnostics when running headless daemons |
 
+Return to the repository root before Step 3 (`cd ../..`).
+
 ---
 
-## Step 3: Detect Abrupt Client Crashes in a QNX Resource Manager
+## Step 3: Build `foxglove/mcap` (LZ4 + Zstd) & `/dev/flightrec` for QNX 8.0
+Duration: 8:00
+
+Upstream **[foxglove/mcap](https://github.com/foxglove/mcap)** compiles cleanly under QNX SDP 8.0 `q++` (`-std=c++17 -D_QNX_SOURCE`) with zero source patches. Our `ports/mcap/` directory adds:
+
+- An official `qnx-ports/build-files` recursive Make recipe (`Makefile`, `common.mk`, `qnx.nto.toolchain.cmake`), exporting relocatable `mcap::mcap` CMake targets and `mcap.pc`.
+- Opt-out ARMv8 hardware CRC32 (`-march=armv8-a+crc`, `MCAP_ARM64_CRC32=ON`) on `aarch64le`, activating upstream's `__ARM_FEATURE_CRC32` path since SDP 8.0's `<aarch64/syspage.h>` does not define a `CRC32` CPU flag.
+- Native on-target validation & inspection tools: `mcap_qnx_tests`, `qnx_mcap_info --verify-crc`, and upstream's own Catch2 suite (`mcap_upstream_unit_tests`).
+
+Cross-compile static `liblz4` 1.10.0, `libzstd` 1.5.6, `qnx-mcap`, and `/dev/flightrec` for QNX 8.0 `x86_64`:
+
+```bash
+source ~/qnx800/qnxsdp-env.sh
+./scripts/build_qnx_compression.sh x86_64
+```
+
+You can also verify the standalone `qnx-ports` install recipe into a clean staging prefix without touching `$QNX_TARGET`:
+
+```bash
+make -C ports/mcap install USE_INSTALL_ROOT=true INSTALL_ROOT_nto=/tmp/qnx-mcap-stage JLEVEL=$(nproc)
+```
+
+Deploy and run `mcap_qnx_tests` natively on QNX 8.0 QEMU:
+
+```bash
+scp -P 2222 build-qnx-x86_64/mcap_qnx_tests root@127.0.0.1:/tmp/
+ssh -p 2222 root@127.0.0.1 /tmp/mcap_qnx_tests
+```
+
+You should see all 8 checks pass, including LZ4 (~8.1×) and Zstd (~12.1×) compression ratios.
+
+---
+
+## Step 4: Connect ASan to `/dev/flightrec` (`_PULSE_CODE_DISCONNECT`)
 Duration: 10:00
 
-Sanitizers catch bugs during testing, but what happens in production when an untrusted AI or perception process crashes with `SIGSEGV` or `kill -9`?
+Now connect Step 2's sanitizer abort directly to a real QNX 8.0 resource manager.
 
-In QNX Neutrino, **every open file descriptor to `/dev/flightrec` corresponds to an Open Control Block (OCB)** tracked by the microkernel. The moment a client process terminates for *any* reason — even `kill -9` — the kernel delivers `_PULSE_CODE_DISCONNECT` to the resource manager's channel, which automatically invokes your `io_funcs.close_ocb` handler.
-
-You can distinguish a **graceful shutdown** from a **fatal crash** in ~15 lines of C++:
-
-1. Clients send a custom `devctl()` command `DCMD_FLIGHTREC_UNREGISTER_CLIENT` before calling `close(fd)` on normal exit, setting `ClientRecord::graceful_close = true` inside the engine state table keyed by `ocb->client_id`.
-2. In `io_funcs.close_ocb`, if `ocb->client_id != 0` and `graceful_close` was never set, you have **kernel-guaranteed proof** that the client crashed:
+In QNX Neutrino, every open file descriptor to `/dev/flightrec` corresponds to an Open Control Block (OCB) tracked by the microkernel. When a client dies abnormally — whether via **AddressSanitizer abort**, `SIGSEGV`, or `kill -9` — without calling `DCMD_FLIGHTREC_UNREGISTER_CLIENT`, the kernel delivers `_PULSE_CODE_DISCONNECT` to `/dev/flightrec`'s dispatch loop, invoking `flightrec_close_ocb()` (`flightrec/daemon/resmgr_qnx.cpp`):
 
 ```cpp
-// Override io_funcs.close_ocb when attaching /dev/flightrec
 int flightrec_close_ocb(resmgr_context_t* ctp,
                         void* reserved,
                         RESMGR_OCB_T* ocb) {
   if (ocb != nullptr && ocb->client_id != 0) {
     // If DCMD_FLIGHTREC_UNREGISTER_CLIENT was never called, emit a
-    // FAULT_KERNEL_DISCONNECT marker and queue an async fsync-sealed MCAP snapshot
-    // on the lower-priority writer thread!
+    // FAULT_KERNEL_DISCONNECT marker and queue an fsync-sealed MCAP snapshot
+    // on the lower-priority SCHED_FIFO writer thread.
     g_engine->handle_client_disconnect(ocb->client_id);
     ocb->client_id = 0;
   }
@@ -260,104 +266,100 @@ int flightrec_close_ocb(resmgr_context_t* ctp,
 }
 ```
 
-Notice that you do **not** hijack `_PULSE_CODE_DISCONNECT` via `pulse_attach()` when using the QNX resource manager framework — letting `resmgr` dispatch `_PULSE_CODE_DISCONNECT` into `io_funcs.close_ocb` guarantees proper OCB locking and cleanup.
+A periodic 100 ms `CLOCK_MONOTONIC` timer pulse (`pulse_attach` + `SIGEV_PULSE_INIT` + `timer_create`) attached to the same `dispatch_t` catches deadlocked clients that stop sending heartbeats.
 
-### Adding a 100 ms Kernel Timer Pulse Watchdog
-
-What if an AI process doesn't crash, but silently deadlocks? Attach a periodic `CLOCK_MONOTONIC` timer pulse directly to the same `dispatch_t` loop:
-
-```cpp
-int pulse_code = pulse_attach(dpp, MSG_FLAG_ALLOC_PULSE, 0,
-                              flightrec_watchdog_pulse, nullptr);
-int self_coid  = message_connect(dpp, MSG_FLAG_SIDE_CHANNEL);
-
-struct sigevent sev {};
-SIGEV_PULSE_INIT(&sev, self_coid, SIGEV_PULSE_PRIO_INHERIT, pulse_code, 0);
-
-timer_t wd_timer {};
-timer_create(CLOCK_MONOTONIC, &sev, &wd_timer);
-
-struct itimerspec its {};
-its.it_value.tv_nsec    = 100000000L; // 100 ms initial
-its.it_interval.tv_nsec = 100000000L; // 100 ms periodic
-timer_settime(wd_timer, 0, &its, nullptr);
-```
-
----
-
-## Step 4: Port & Build Foxglove MCAP for QNX 8.0
-Duration: 8:00
-
-Next, build the **[Foxglove MCAP](https://github.com/foxglove/mcap)** QNX 8.0 port (`ports/mcap`) and `/dev/flightrec` binaries:
+Build an **ASan-instrumented `ai_planner_asan`** right now and deploy it alongside `/dev/flightrec`:
 
 ```bash
-source ~/qnx800/qnxsdp-env.sh
+q++ -Vgcc_ntox86_64 -std=c++17 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -D_QNX_SOURCE -Iflightrec/include \
+    flightrec/sim/ai_planner.cpp -o build-qnx-x86_64/ai_planner_asan -lasan -lubsan -lsocket
 
-# 1. Fetch pinned upstream foxglove/mcap and apply QNX 8.0 patch
-./scripts/fetch_mcap.sh
-
-# 2. Cross-compile ports/mcap + /dev/flightrec for QNX 8.0 x86_64 (QEMU)
-./scripts/build_qnx.sh x86_64
+ssh -p 2222 root@127.0.0.1 'mkdir -p /tmp/qnx_mcap /tmp/qnx_recordings'
+scp -P 2222 \
+    build-qnx-x86_64/flightrec_daemon build-qnx-x86_64/flightrec_ctl \
+    build-qnx-x86_64/veh_ctrl build-qnx-x86_64/perception_sim \
+    build-qnx-x86_64/ai_planner_asan build-qnx-x86_64/qnx_mcap_info \
+    "$QNX_TARGET/x86_64/lib/libasan.so.8" "$QNX_TARGET/x86_64/lib/libubsan.so.1" \
+    root@127.0.0.1:/tmp/qnx_mcap/
 ```
 
-What the QNX 8.0 patch (`ports/mcap/patches/0001-qnx8-aarch64-crc32.patch`) adds:
-
-- **AArch64 Hardware CRC32 Syspage Detection (`crc32.hpp`):** Includes `<sys/syspage.h>` on QNX ARM64 targets and checks `SYSPAGE_ENTRY(cpuinfo)->flags & AARCH64_CPU_FLAG_CRC32` when exposed by the SDP headers (and respects `-march=armv8.1-a` / `__ARM_FEATURE_CRC32` at compile time).
-
-And on top of the port, `/dev/flightrec` adds:
-
-- **Zero-Allocation Ring Separation:** High-priority `SCHED_FIFO` IPC handlers push into a pre-allocated ring buffer; a lower-priority writer thread serializes `.mcap` chunks and handles async `fsync()`-durable snapshot sealing.
-
----
-
-## Step 5: Trigger a Live AI Crash & Inspect the Sealed MCAP in Foxglove Studio
-Duration: 8:00
-
-Deploy the QNX 8.0 binaries into your running QEMU VM and execute the fault-injection sequence:
+Run the live ASan crash-isolation sequence inside QNX 8.0 QEMU, querying `/dev/flightrec` **while the daemon is still running**:
 
 ```bash
-./scripts/deploy_and_demo_qnx.sh
-```
+ssh -p 2222 root@127.0.0.1 '
+set -e
+rm -f /tmp/qnx_recordings/*.mcap
+/tmp/qnx_mcap/flightrec_daemon --out-dir /tmp/qnx_recordings --device /dev/flightrec \
+    --compression lz4 --posttrigger-ms 1800 --live-port 9876 \
+    > /tmp/qnx_recordings/daemon.log 2>&1 &
+DPID=$!
+sleep 0.8
 
-Inside QNX 8.0 QEMU, this runs four isolated processes:
+/tmp/qnx_mcap/veh_ctrl --duration-ms 6800 > /tmp/qnx_recordings/veh.log 2>&1 &
+VPID=$!
+/tmp/qnx_mcap/perception_sim --duration-ms 6800 > /tmp/qnx_recordings/perc.log 2>&1 &
+PPID_S=$!
 
-1. `flightrec_daemon` — owns `/dev/flightrec` (`SCHED_FIFO` IPC prio 20, MCAP writer prio 10).
-2. `veh_ctrl` — safety-critical vehicle controller (`SCHED_FIFO` prio 24, enforces 14 m/s speed envelope & 350 ms AI freshness deadline).
-3. `perception_sim` — publishes 3D road corridor & dynamic obstacles (`foxglove.SceneUpdate`).
-4. `ai_planner --fault-mode sequence` — cruises nominally, then injects a hallucinated `42.5 m/s` runaway command (clamped by `veh_ctrl`), then terminates abruptly (`_exit(139)`) without unregistering.
+# Launch ASan-instrumented ai_planner with ASLR disabled (on -ad):
+# Phase 1: nominal -> Phase 2: 42.5 m/s runaway (clamped to 14.0 m/s) ->
+# Phase 3: real 5-byte heap-buffer-overflow -> ASan aborts -> _PULSE_CODE_DISCONNECT!
+LD_LIBRARY_PATH=/tmp/qnx_mcap:/usr/lib:/lib \
+  on -ad /tmp/qnx_mcap/ai_planner_asan --fault-mode sequence-asan --fault-after-ms 1500 \
+  > /tmp/qnx_recordings/ai_asan.log 2>&1 &
+AIPID=$!
 
-Verify directly from the QNX shell:
+wait $AIPID || echo "[QNX] ai_planner_asan aborted by ASan as expected (status=$?)"
+wait $VPID $PPID_S
 
-```bash
-# Query live JSON telemetry right from the resource manager!
+echo "=== Live JSON from cat /dev/flightrec ==="
 cat /dev/flightrec
-
-# Inspect typed devctl() counters
+echo "=== Typed devctl() stats ==="
 /tmp/qnx_mcap/flightrec_ctl status
+
+kill -INT $DPID
+wait $DPID || true
+
+echo "=== ASan report from ai_planner_asan ==="
+head -n 25 /tmp/qnx_recordings/ai_asan.log
+
+LIVE_MCAP=$(ls -t /tmp/qnx_recordings/flightrec_live_*.mcap | head -n 1)
+/tmp/qnx_mcap/qnx_mcap_info --verify-crc "$LIVE_MCAP"
+'
 ```
 
-Then inspect the sealed `.mcap` recordings on your host:
+*(Prefer a 1-command automated run using the standard `SIGSEGV` planner? Run `FLIGHTREC_COMPRESSION=lz4 ./scripts/deploy_and_demo_qnx.sh`, which runs the full sequence, prints `cat /dev/flightrec` and `flightrec_ctl status` before stopping the daemon, verifies chunk CRCs on QNX, and pulls all `.mcap` files into `recordings/qnx8-run/`.)*
+
+---
+
+## Step 5: Inspect the Sealed LZ4 `.mcap` in 3D & Run the AI Post-Mortem
+Duration: 8:00
+
+Pull the QNX-recorded `.mcap` files back to your host, run the AI Post-Mortem Analyzer, and launch the zero-dependency Foxglove WebSocket bridge + Mission Control dashboard:
 
 ```bash
-# Run the AI Post-Mortem Incident Analyzer
-python3 host/ai_postmortem.py recordings/qnx8-run/flightrec_live_*.mcap \
+mkdir -p recordings/qnx8-run
+scp -P 2222 root@127.0.0.1:/tmp/qnx_recordings/*.mcap recordings/qnx8-run/
+
+LIVE_MCAP="$(ls -t recordings/qnx8-run/flightrec_live_*.mcap | head -n 1)"
+python3 host/ai_postmortem.py "$LIVE_MCAP" \
   --json-out recordings/qnx8-run/report.json \
   --md-out   recordings/qnx8-run/report.md
 
-# Stream live or replay directly into Foxglove Studio (ws://127.0.0.1:8765)
-# and open the built-in Mission Control Dashboard (http://127.0.0.1:8080)
 python3 host/foxglove_bridge.py \
-  --replay recordings/qnx8-run/flightrec_live_*.mcap \
+  --replay "$LIVE_MCAP" \
   --report-json recordings/qnx8-run/report.json
 ```
 
-Open **Foxglove Studio** -> **Open Connection** -> **Foxglove WebSocket** -> `ws://127.0.0.1:8765` (or simply drag and drop any `incident_*.mcap` file into Foxglove Studio) to watch the 3D ego vehicle shift from **emerald (`NOMINAL`)** to **amber (`ENVELOPE_CLAMP`)** to **crimson (`SAFE_STOP_FALLBACK`)** right up to the exact millisecond the untrusted AI crashed. Import `host/foxglove_studio_layout.json` (**Layouts -> Import from file**) for the four-panel view below.
+Open **Foxglove Studio** or **[Lichtblick](https://github.com/lichtblick-suite/lichtblick)** → **Layouts → Import from file** → select `host/foxglove_studio_layout.json` → **Open Connection → Foxglove WebSocket → `ws://127.0.0.1:8765`** (or drag and drop `recordings/qnx8-run/flightrec_live_*.mcap` directly).
+
+Watch the 3D ego vehicle shift from **emerald (`NOMINAL`)** to **amber (`ENVELOPE_CLAMP`)** to **crimson (`SAFE_STOP_FALLBACK`)** right across the exact millisecond the untrusted planner died:
 
 ![QNX 8.0 recording in the 3D layout: the ego vehicle in ENVELOPE_CLAMP, clamped to 14.0 m/s, with the pedestrian ahead](img/qnx8-3d-envelope-clamp.png)
 
 ![The same recording 2 s later: SAFE_STOP_FALLBACK after the planner missed its 350 ms deadline](img/qnx8-3d-safe-stop.png)
 
-These two frames are from a real QNX 8.0 recording (`flightrec_live_*.mcap`, LZ4 chunks), opened in [Lichtblick](https://github.com/lichtblick-suite/lichtblick) 1.31, the open-source continuation of Foxglove Studio, which reads the same layout file. The Mission Control dashboard served by `foxglove_bridge.py` shows the same run:
+These frames are from a real QNX 8.0 LZ4 recording (`flightrec_live_1796917613.mcap`, 10.15× compression), opened in Lichtblick 1.31 with `host/foxglove_studio_layout.json`. Visit **`http://127.0.0.1:8080`** for the Mission Control dashboard served by `foxglove_bridge.py`:
 
 ![Mission Control dashboard replaying the QNX 8.0 recording: SAFE_CONTAINED, 674 messages, 11 CRC-checked LZ4 chunks](img/mission-control.png)
 
@@ -366,15 +368,15 @@ These two frames are from a real QNX 8.0 recording (`flightrec_live_*.mcap`, LZ4
 ## Congratulations!
 Duration: 1:00
 
-You have built and verified a complete QNX OS 8.0 debugging and black-box recording pipeline in QEMU:
+You have built and verified an end-to-end QNX OS 8.0 debugging and black-box recording pipeline in QEMU:
 
-- **Compile-time & runtime safety:** Caught a heap-buffer-overflow and a signed overflow on QNX 8.0 with `-fsanitize=address,undefined` (linked with `-lasan -lubsan`, run under `on -ad`), and the same bugs without the sanitizer runtime using UBSan trap mode and `librcheck`.
-- **Microkernel fault detection:** Used QNX `io_funcs.close_ocb` (`_PULSE_CODE_DISCONNECT`) and `SIGEV_PULSE` timer watchdogs to catch both crashes and deadlocks deterministically.
-- **Industry-standard black-box telemetry:** Ported **Foxglove MCAP** to QNX 8.0 and sealed CRC32-verified, `fsync()`-durable `.mcap` snapshots viewable directly in Foxglove Studio.
+- **Sanitizers on QNX 8.0:** Caught a heap-buffer-overflow and signed integer overflow with `-fsanitize=address,undefined -lasan -lubsan` under `on -ad`, resolved stack offsets with `ntox86_64-addr2line`, and verified the no-runtime UBSan trap and `librcheck` fallbacks.
+- **Microkernel fault detection:** Connected an ASan-instrumented process directly to `/dev/flightrec`, letting QNX Neutrino's `_PULSE_CODE_DISCONNECT` → `io_funcs.close_ocb` and a 100 ms `SIGEV_PULSE` timer watchdog seal crash-safe telemetry automatically.
+- **Industry-standard robotics telemetry:** Built **Foxglove MCAP** with LZ4 & Zstd compression for QNX 8.0, verified every chunk CRC32 natively with `qnx_mcap_info --verify-crc`, and visualized the incident in 3D.
 
 ### Next Steps
 
-- Harden the process boundaries with `secpolcompile -o secpol.bin flightrec/qnx/flightrec.secpol` so `ai_planner` cannot touch hardware or elevate scheduling priority.
-- Cross-compile `ports/mcap` for `aarch64le` (`./scripts/build_qnx.sh aarch64le`) and deploy on a Raspberry Pi 5 with hardware sensors.
+- Compile the reference least-privilege policy (`secpolcompile -o secpol.bin flightrec/qnx/flightrec.secpol`) and inspect `flightrec/qnx/secpol_verify.cpp` to explore QNX boot-time process confinement.
+- Cross-compile `ports/mcap` for `aarch64le` (`./scripts/build_qnx_compression.sh aarch64le`) with hardware ARMv8 CRC32 (`-march=armv8-a+crc`) and test it on QNX 8.0 ARM64 QEMU (`mkqnximage --type=qemu --arch=aarch64le`).
 
-> **Verification note:** Every step, including the AddressSanitizer and UBSan runs, UBSan trap mode and the `librcheck` check, was run on QNX OS 8.0 x86_64 in QEMU/KVM on Dec 10 2026, with SDP 8.0 and `com.qnx.qnx800.target.tools.cpp` 12.2.0.01008.
+> **Verification note:** `buggy_sensor_asan` under `on -ad`, `librcheck`, UBSan trap, LZ4+Zstd `build_qnx_compression.sh` + `mcap_qnx_tests` (8/8), `/dev/flightrec` LZ4 recording, `qnx_mcap_info --verify-crc`, Lichtblick 1.31 3D layout, and Mission Control dashboard were verified on QNX OS 8.0 `x86_64` in QEMU/KVM with SDP 8.0 (`com.qnx.qnx800.target.tools.cpp` 12.2.0.01008). The unified `ai_planner_asan --fault-mode sequence-asan` flow is verified in Linux CI and scripted for QNX target verification in `scripts/verify_qnx_phase4.sh`.

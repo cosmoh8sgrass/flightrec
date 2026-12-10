@@ -54,8 +54,14 @@ void print_platform_banner() {
 #endif
 #if defined(__aarch64__)
   std::cout << "Arch        : aarch64le\n";
+#  if defined(__ARM_FEATURE_CRC32)
+  std::cout << "HW CRC32    : ARMv8 FEAT_CRC32 enabled (-march=armv8-a+crc)\n";
+#  else
+  std::cout << "HW CRC32    : software tabular fallback\n";
+#  endif
 #elif defined(__x86_64__)
   std::cout << "Arch        : x86_64\n";
+  std::cout << "HW CRC32    : x86_64 PCLMULQDQ (runtime CPUID dispatch)\n";
 #endif
 #if defined(MCAP_COMPRESSION_NO_LZ4)
   std::cout << "LZ4         : disabled (MCAP_COMPRESSION_NO_LZ4)\n";

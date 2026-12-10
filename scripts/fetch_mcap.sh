@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fetches pinned upstream foxglove/mcap and applies the QNX OS 8.0 patch.
+# Fetches pinned upstream foxglove/mcap (plus optional single-header Catch2 v2.13.10
+# for building upstream's own cpp/test/unit_tests.cpp suite).
 # Upstream: https://github.com/foxglove/mcap
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,7 +10,10 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 UPSTREAM_URL="https://github.com/foxglove/mcap.git"
 UPSTREAM_COMMIT="9207fbdd4630e3c0681c52ab8a223187a9084ce5"
 DEST_DIR="${1:-${REPO_ROOT}/third_party/mcap}"
-PATCH_FILE="${REPO_ROOT}/ports/mcap/patches/0001-qnx8-aarch64-crc32.patch"
+FETCH_CATCH2="${FETCH_CATCH2:-1}"
+CATCH2_URL="https://github.com/catchorg/Catch2/releases/download/v2.13.10/catch.hpp"
+CATCH2_SHA256="3725c0f0a75f376a5005dde31ead0feb8f7da7507644c201b814443de8355170"
+CATCH2_DEST="$(dirname "${DEST_DIR}")/catch2/include/catch2/catch.hpp"
 
 mkdir -p "$(dirname "${DEST_DIR}")"
 
@@ -23,8 +27,30 @@ else
   git -C "${DEST_DIR}" checkout "${UPSTREAM_COMMIT}"
 fi
 
-echo "[fetch_mcap] Applying QNX 8.0 patch: ${PATCH_FILE}"
-git -C "${DEST_DIR}" apply --check "${PATCH_FILE}"
-git -C "${DEST_DIR}" apply "${PATCH_FILE}"
+if [ "${FETCH_CATCH2}" = "1" ] && [ ! -f "${CATCH2_DEST}" ]; then
+  if command -v curl >/dev/null 2>&1; then
+    echo "[fetch_mcap] Fetching optional Catch2 v2.13.10 single-header for upstream unit_tests.cpp..."
+    mkdir -p "$(dirname "${CATCH2_DEST}")"
+    TMP_CATCH="${CATCH2_DEST}.tmp.$$"
+    if curl -fsSL "${CATCH2_URL}" -o "${TMP_CATCH}"; then
+      if command -v sha256sum >/dev/null 2>&1; then
+        GOT_SHA="$(sha256sum "${TMP_CATCH}" | awk '{print $1}')"
+        if [ "${GOT_SHA}" != "${CATCH2_SHA256}" ]; then
+          echo "[fetch_mcap] WARN: Catch2 SHA-256 mismatch (${GOT_SHA}); skipping optional upstream unit tests."
+          rm -f "${TMP_CATCH}"
+        else
+          mv "${TMP_CATCH}" "${CATCH2_DEST}"
+        fi
+      else
+        mv "${TMP_CATCH}" "${CATCH2_DEST}"
+      fi
+    else
+      echo "[fetch_mcap] WARN: Could not download optional Catch2 header; upstream unit_tests target will be skipped."
+      rm -f "${TMP_CATCH}"
+    fi
+  else
+    echo "[fetch_mcap] WARN: curl not found; skipping optional Catch2 download for upstream unit_tests."
+  fi
+fi
 
-echo "[fetch_mcap] Ready! Patched foxglove/mcap headers at ${DEST_DIR}/cpp/mcap/include/mcap"
+echo "[fetch_mcap] Ready! Pinned upstream foxglove/mcap@${UPSTREAM_COMMIT:0:8} at ${DEST_DIR}/cpp/mcap/include/mcap (zero source patches required for QNX SDP 8.0)."

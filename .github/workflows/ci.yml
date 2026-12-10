@@ -8,7 +8,7 @@ on:
 
 jobs:
   verify-port-and-stack:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -16,40 +16,58 @@ jobs:
       - name: Install build tools & compression libraries (LZ4 + Zstd)
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake liblz4-dev libzstd-dev lz4 zstd python3-lz4 python3-zstandard
+          sudo apt-get install -y build-essential cmake curl liblz4-dev libzstd-dev lz4 zstd python3-lz4 python3-zstandard
 
-      - name: Fetch pinned upstream foxglove/mcap & verify QNX 8.0 patch
+      - name: Fetch pinned upstream foxglove/mcap & Catch2 v2.13.10
         run: ./scripts/fetch_mcap.sh
 
-      - name: Build all C++ targets with LZ4 & Zstd compression enabled
+      - name: Build all C++ targets (LZ4 + Zstd + upstream Catch2 tests + ASan ai_planner)
         run: |
           cmake -S . -B build-ci \
             -DCMAKE_BUILD_TYPE=Release \
             -DMCAP_UPSTREAM_DIR="${PWD}/third_party/mcap" \
             -DMCAP_ENABLE_LZ4=ON \
-            -DMCAP_ENABLE_ZSTD=ON
+            -DMCAP_ENABLE_ZSTD=ON \
+            -DMCAP_BUILD_UPSTREAM_TESTS=ON \
+            -DFLIGHTREC_BUILD_ASAN_PLANNER=ON
           cmake --build build-ci -j"$(nproc)"
 
-      - name: Run mcap_qnx_tests (None, LZ4, Zstd, CRC32, Recovery & Benchmarks)
-        run: ./build-ci/mcap_qnx_tests
+      - name: Verify relocatable CMake install & pkg-config metadata
+        run: |
+          cmake --install build-ci --prefix /tmp/ci-mcap-install
+          grep -q -- 'prefix=\${pcfiledir}/\.\./\.\.' /tmp/ci-mcap-install/lib*/pkgconfig/mcap.pc
+          grep -q -- '-L\${libdir}' /tmp/ci-mcap-install/lib*/pkgconfig/mcap.pc
+          grep -q -- '-llz4' /tmp/ci-mcap-install/lib*/pkgconfig/mcap.pc
+          grep -q -- '-lzstd' /tmp/ci-mcap-install/lib*/pkgconfig/mcap.pc
+          if grep -q "${PWD}" /tmp/ci-mcap-install/lib*/cmake/mcap/mcapTargets.cmake; then
+            echo "ERROR: host build path leaked into mcapTargets.cmake"
+            exit 1
+          fi
 
-      - name: Run multi-process LZ4 crash-isolation demo & native qnx_mcap_info CRC verify
+      - name: Run mcap_qnx_tests (8/8) & upstream foxglove/mcap unit_tests (28 cases, 1668 assertions)
+        run: |
+          ./build-ci/mcap_qnx_tests
+          ./build-ci/mcap_upstream_unit_tests --reporter compact
+
+      - name: Run live ASan-killed ai_planner_asan -> flightrec_daemon (LZ4) & verify CRC + post-mortem
         run: |
           mkdir -p /tmp/ci_flightrec
-          ./build-ci/flightrec_daemon --out-dir /tmp/ci_flightrec --compression lz4 --posttrigger-ms 2200 --live-port 0 > /tmp/ci_flightrec/daemon.log 2>&1 &
+          ./build-ci/flightrec_daemon --out-dir /tmp/ci_flightrec --compression lz4 --posttrigger-ms 1800 --live-port 0 > /tmp/ci_flightrec/daemon.log 2>&1 &
           DPID=$!
           sleep 0.4
           ./build-ci/veh_ctrl --duration-ms 6600 > /tmp/ci_flightrec/veh.log 2>&1 &
           VPID=$!
           ./build-ci/perception_sim --duration-ms 6600 > /tmp/ci_flightrec/perc.log 2>&1 &
           PPID_S=$!
-          ./build-ci/ai_planner --fault-mode sequence --fault-after-ms 1500 --duration-ms 5000 > /tmp/ci_flightrec/ai.log 2>&1 &
+          ./build-ci/ai_planner_asan --fault-mode sequence-asan --fault-after-ms 1500 --duration-ms 5000 > /tmp/ci_flightrec/ai.log 2>&1 &
           AIPID=$!
           wait "$AIPID" || true
           wait "$VPID" "$PPID_S"
           ./build-ci/flightrec_ctl status
           kill -INT "$DPID"
           wait "$DPID" || true
+          grep -q "AddressSanitizer: heap-buffer-overflow" /tmp/ci_flightrec/ai.log
+          grep -q "CRASH DETECTED" /tmp/ci_flightrec/daemon.log
           LIVE_MCAP="$(ls -t /tmp/ci_flightrec/flightrec_live_*.mcap | head -n 1)"
           ./build-ci/qnx_mcap_info --verify-crc "$LIVE_MCAP"
           FLIGHTREC_TEST_DIR=/tmp/ci_flightrec python3 -m unittest -v host/tests/test_mcap_and_analyzer.py

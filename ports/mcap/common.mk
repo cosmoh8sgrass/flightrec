@@ -7,24 +7,27 @@ include $(MKFILES_ROOT)/qmacros.mk
 
 NAME = mcap
 
-# Upstream foxglove/mcap checkout (default: <repo>/third_party/mcap)
-QNX_PROJECT_ROOT ?= $(PROJECT_ROOT)/../../third_party/$(NAME)
+# Support both qnx-ports/build-files layout ($(PRODUCT_ROOT)/../../$(NAME))
+# and this repository's standalone layout ($(PROJECT_ROOT)/../../third_party/$(NAME)).
+QNX_PROJECT_ROOT ?= $(if $(wildcard $(PROJECT_ROOT)/../../third_party/$(NAME)/cpp/mcap/include/mcap/writer.hpp),$(PROJECT_ROOT)/../../third_party/$(NAME),$(PRODUCT_ROOT)/../../$(NAME))
 
 INSTALL_ROOT ?= $(INSTALL_ROOT_$(OS))
 PREFIX ?= usr/local
 CMAKE_BUILD_TYPE ?= Release
 
-# Optional compression backends (auto-enabled when installed in $QNX_TARGET or staging)
+# Optional compression & ARMv8 CRC32 backends (auto-enabled when installed in $QNX_TARGET or INSTALL_ROOT)
 MCAP_ENABLE_LZ4 ?= AUTO
 MCAP_ENABLE_ZSTD ?= AUTO
+MCAP_ARM64_CRC32 ?= ON
 MCAP_BUILD_TESTS ?= ON
+MCAP_BUILD_UPSTREAM_TESTS ?= ON
 
 ALL_DEPENDENCIES = $(NAME)_all
 .PHONY: $(NAME)_all install clean uninstall
 
 include $(MKFILES_ROOT)/qtargets.mk
 
-CMAKE_FIND_ROOT_PATH := $(QNX_TARGET);$(QNX_TARGET)/$(CPUVARDIR);$(INSTALL_ROOT)/$(CPUVARDIR)
+CMAKE_FIND_ROOT_PATH := $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX);$(INSTALL_ROOT)/$(CPUVARDIR);$(QNX_TARGET)/$(CPUVARDIR)/$(PREFIX);$(QNX_TARGET)/$(CPUVARDIR);$(QNX_TARGET)
 CMAKE_MODULE_PATH := $(QNX_TARGET)/$(CPUVARDIR)/$(PREFIX)/lib/cmake;$(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/lib/cmake
 
 CXXFLAGS += $(FLAGS) \
@@ -51,7 +54,9 @@ CMAKE_ARGS = -DCMAKE_TOOLCHAIN_FILE=$(PROJECT_ROOT)/qnx.nto.toolchain.cmake \
              -DMCAP_UPSTREAM_DIR=$(QNX_PROJECT_ROOT) \
              -DMCAP_ENABLE_LZ4=$(MCAP_ENABLE_LZ4) \
              -DMCAP_ENABLE_ZSTD=$(MCAP_ENABLE_ZSTD) \
-             -DMCAP_BUILD_TESTS=$(MCAP_BUILD_TESTS)
+             -DMCAP_ARM64_CRC32=$(MCAP_ARM64_CRC32) \
+             -DMCAP_BUILD_TESTS=$(MCAP_BUILD_TESTS) \
+             -DMCAP_BUILD_UPSTREAM_TESTS=$(MCAP_BUILD_UPSTREAM_TESTS)
 
 MAKE_ARGS ?= -j $(firstword $(JLEVEL) 1)
 
@@ -74,4 +79,6 @@ uninstall:
 	rm -rf $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/lib/cmake/mcap
 	rm -rf $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/lib/pkgconfig/mcap.pc
 	rm -rf $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/bin/mcap_qnx_tests
+	rm -rf $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/bin/qnx_mcap_info
+	rm -rf $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/bin/mcap_upstream_unit_tests
 endif

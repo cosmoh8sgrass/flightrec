@@ -1,20 +1,20 @@
-# QNX OS 8.0 IFS / Startup Deployment Snippet for qnx-mcap & /dev/flightrec
+# Reference QNX OS 8.0 IFS / Startup Deployment Snippet for qnx-mcap & /dev/flightrec
 #
-# Integrate into your x86_64 QEMU or aarch64le Raspberry Pi 5 target buildfile
-# (or deploy directly onto a running QNX 8.0 QSTI image via scripts/deploy_and_demo_qnx.sh).
-# Ensure standard C++17 and networking shared libraries (libc++.so, libsocket.so)
-# are present in the base QNX 8.0 image.
+# NOTE: This is a reference mkifs integration snippet (not booted directly in the
+# default QSTI QEMU demo, which deploys binaries via scripts/deploy_and_demo_qnx.sh).
+# To integrate into a custom x86_64 or aarch64le IFS image, install targets first:
+#   cmake --install build-qnx-<arch> --prefix "${QNX_TARGET}/<arch>/usr/local"
 
 [+script] startup-flightrec = {
     display_msg "Starting QNX 8.0 /dev/flightrec MCAP Black-Box Recorder..."
 
-    # Optional: push compiled least-privilege security policy (secpolcompile -o secpol.bin flightrec.secpol)
+    # Optional: enforce compiled least-privilege security policy (secpolcompile -o secpol.bin flightrec.secpol)
     # secpolpush /etc/system/config/secpol.bin
 
     mkdir -p /data/flightrec
 
     # 1. Start /dev/flightrec resource manager (IPC SCHED_FIFO prio 20, MCAP writer prio 10)
-    /usr/local/bin/flightrec_daemon --out-dir /data/flightrec --device /dev/flightrec --live-port 9876 --ipc-prio 20 --writer-prio 10 &
+    /usr/local/bin/flightrec_daemon --out-dir /data/flightrec --device /dev/flightrec --compression lz4 --posttrigger-ms 1800 --live-port 9876 --ipc-prio 20 --writer-prio 10 &
 
     waitfor /dev/flightrec 5
 
@@ -24,7 +24,7 @@
     # 3. Start 3D obstacle/corridor perception publisher
     /usr/local/bin/perception_sim &
 
-    # 4. Start sandboxed untrusted AI planner
+    # 4. Start untrusted AI planner (use `on -T ai_planner_t` when secpol is pushed)
     /usr/local/bin/ai_planner --fault-mode none &
 }
 
@@ -35,6 +35,8 @@
 [perms=0755] /usr/local/bin/perception_sim   = ${QNX_TARGET}/${PROCESSOR}/usr/local/bin/perception_sim
 [perms=0755] /usr/local/bin/ai_planner       = ${QNX_TARGET}/${PROCESSOR}/usr/local/bin/ai_planner
 [perms=0755] /usr/local/bin/mcap_qnx_tests   = ${QNX_TARGET}/${PROCESSOR}/usr/local/bin/mcap_qnx_tests
+[perms=0755] /usr/local/bin/qnx_mcap_info    = ${QNX_TARGET}/${PROCESSOR}/usr/local/bin/qnx_mcap_info
+[perms=0755] /usr/local/bin/secpol_verify    = ${QNX_TARGET}/${PROCESSOR}/usr/local/bin/secpol_verify
 
 # Required runtime shared libraries (if not already included by your base QNX 8.0 IFS):
 libc++.so

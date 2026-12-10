@@ -5,8 +5,8 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Put every executable (including ports/mcap's mcap_qnx_tests) at the top of the
-# build dir, where scripts/deploy_and_demo_qnx.sh expects all six binaries.
+# Put every executable (including ports/mcap targets) at the top of the
+# build dir, where deployment scripts expect them.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # Include our foxglove/mcap QNX 8.0 port (provides mcap::mcap + mcap_qnx_tests)
@@ -57,6 +57,21 @@ target_link_libraries(ai_planner PRIVATE Threads::Threads ${FLIGHTREC_PLATFORM_L
 add_executable(secpol_verify flightrec/qnx/secpol_verify.cpp)
 target_include_directories(secpol_verify PRIVATE flightrec/include)
 target_link_libraries(secpol_verify PRIVATE ${FLIGHTREC_PLATFORM_LIBS})
+
+option(FLIGHTREC_BUILD_ASAN_PLANNER "Build ai_planner_asan instrumented with AddressSanitizer + UBSan" OFF)
+if(FLIGHTREC_BUILD_ASAN_PLANNER)
+    add_executable(ai_planner_asan flightrec/sim/ai_planner.cpp)
+    target_include_directories(ai_planner_asan PRIVATE flightrec/include)
+    target_compile_options(ai_planner_asan PRIVATE -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer)
+    if(QNX)
+        # QNX q++ does not implicitly link sanitizer runtimes for -fsanitize
+        target_compile_definitions(ai_planner_asan PRIVATE _QNX_SOURCE)
+        target_link_libraries(ai_planner_asan PRIVATE asan ubsan Threads::Threads ${FLIGHTREC_PLATFORM_LIBS})
+    else()
+        target_link_options(ai_planner_asan PRIVATE -fsanitize=address,undefined)
+        target_link_libraries(ai_planner_asan PRIVATE Threads::Threads ${FLIGHTREC_PLATFORM_LIBS})
+    endif()
+endif()
 
 if(QNX)
     foreach(tgt flightrec_daemon flightrec_ctl veh_ctrl perception_sim ai_planner secpol_verify)

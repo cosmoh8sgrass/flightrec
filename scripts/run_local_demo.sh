@@ -13,7 +13,7 @@ OUT_DIR="${OUT_DIR:-/tmp/flightrec_demo}"
 FLIGHTREC_COMPRESSION="${FLIGHTREC_COMPRESSION:-none}"
 POSTTRIGGER_MS="${POSTTRIGGER_MS:-0}"
 
-echo "=== 1/5 Fetching & patching upstream foxglove/mcap ==="
+echo "=== 1/5 Fetching pinned upstream foxglove/mcap & Catch2 ==="
 bash "${REPO_ROOT}/scripts/fetch_mcap.sh" "${MCAP_DIR}"
 
 echo "=== 2/5 Building qnx-mcap tests + /dev/flightrec stack ==="

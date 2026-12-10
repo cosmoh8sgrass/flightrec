@@ -1,0 +1,100 @@
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include "flightrec/protocol.h"
+#include "flightrec/ring_buffer.hpp"
+
+namespace flightrec {
+
+struct RegisteredSchema {
+  uint16_t id = 0;
+  std::string name;
+  std::string encoding;
+  std::string data;
+};
+
+struct RegisteredChannel {
+  uint16_t id = 0;
+  uint16_t schema_id = 0;
+  std::string topic;
+  std::string encoding;
+};
+
+struct SinkConfig {
+  std::string output_dir = "/tmp/flightrec_recordings";
+  std::string compression = "none";  // "none", "lz4", or "zstd"
+  uint16_t live_tcp_port = 9876;     // 0 = disabled
+  size_t ring_capacity = 1024;
+  size_t pretrigger_slots = 800;
+  int writer_rt_priority = 10;       // Lower than IPC handler thread on QNX
+};
+
+// Decoupled MCAP writer + pre-trigger black-box snapshotter + live TCP mirror.
+class McapSink {
+ public:
+  explicit McapSink(const SinkConfig& cfg);
+  ~McapSink();
+
+  bool start();
+  void stop();
+
+  // Schema & channel registration (thread-safe, idempotent by name/topic).
+  uint16_t register_schema(const std::string& name,
+                           const std::string& encoding,
+                           const std::string& data);
+  uint16_t register_channel(const std::string& topic,
+                            const std::string& encoding,
+                            uint16_t schema_id);
+
+  // Hot-path message ingestion (zero heap allocation via PreallocatedRingQueue).
+  bool enqueue_message(uint16_t channel_id,
+                       uint32_t sequence,
+                       uint64_t log_time_ns,
+                       uint64_t publish_time_ns,
+                       const void* data,
+                       uint32_t len);
+
+  // Helper to emit structured fault & Foxglove log records directly from daemon.
+  void emit_fault_event(flightrec_fault_kind_t kind,
+                        uint32_t severity,
+                        const std::string& source,
+                        int32_t pid,
+                        const std::string& reason,
+                        const std::string& snapshot_path);
+
+  void emit_log(uint32_t level,
+                const std::string& source,
+                const std::string& message);
+
+  // Seals a standalone, durable, CRC-verified incident .mcap containing the
+  // rolling pre-fault context window + fault metadata without stopping main stream.
+  std::string seal_snapshot(const std::string& reason);
+
+  // Non-blocking async snapshot request executed on the lower-priority MCAP
+  // writer thread so high-priority IPC / crash handlers never block on fsync().
+  void request_async_snapshot(const std::string& reason);
+
+  void fill_stats(flightrec_stats_t& out) const;
+  std::string format_status_json(uint64_t active_clients,
+                                 uint64_t crashed_clients) const;
+
+  uint16_t fault_channel_id() const { return fault_channel_id_; }
+  uint16_t log_channel_id() const { return log_channel_id_; }
+
+ private:
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+  uint16_t fault_channel_id_ = 0;
+  uint16_t log_channel_id_ = 0;
+};
+
+}  // namespace flightrec

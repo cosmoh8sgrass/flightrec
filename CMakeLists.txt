@@ -1,0 +1,66 @@
+cmake_minimum_required(VERSION 3.16)
+project(qnx_mcap_flightrec VERSION 1.0.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Include our foxglove/mcap QNX 8.0 port (provides mcap::mcap + mcap_qnx_tests)
+add_subdirectory(ports/mcap)
+
+find_package(Threads REQUIRED)
+
+# Platform-specific transport for /dev/flightrec daemon
+if(QNX)
+    set(FLIGHTREC_TRANSPORT_SRC flightrec/daemon/resmgr_qnx.cpp)
+    set(FLIGHTREC_PLATFORM_LIBS socket)
+else()
+    set(FLIGHTREC_TRANSPORT_SRC flightrec/daemon/transport_posix.cpp)
+    set(FLIGHTREC_PLATFORM_LIBS "")
+endif()
+
+add_executable(flightrec_daemon
+    flightrec/daemon/main.cpp
+    flightrec/daemon/mcap_sink.cpp
+    ${FLIGHTREC_TRANSPORT_SRC}
+)
+target_include_directories(flightrec_daemon PRIVATE
+    flightrec/include
+    flightrec/daemon
+)
+target_link_libraries(flightrec_daemon PRIVATE
+    mcap::mcap
+    Threads::Threads
+    ${FLIGHTREC_PLATFORM_LIBS}
+)
+
+add_executable(flightrec_ctl flightrec/ctl/flightrec_ctl.cpp)
+target_include_directories(flightrec_ctl PRIVATE flightrec/include)
+target_link_libraries(flightrec_ctl PRIVATE ${FLIGHTREC_PLATFORM_LIBS})
+
+add_executable(veh_ctrl flightrec/sim/veh_ctrl.cpp)
+target_include_directories(veh_ctrl PRIVATE flightrec/include)
+target_link_libraries(veh_ctrl PRIVATE Threads::Threads ${FLIGHTREC_PLATFORM_LIBS})
+
+add_executable(perception_sim flightrec/sim/perception_sim.cpp)
+target_include_directories(perception_sim PRIVATE flightrec/include)
+target_link_libraries(perception_sim PRIVATE Threads::Threads ${FLIGHTREC_PLATFORM_LIBS})
+
+add_executable(ai_planner flightrec/sim/ai_planner.cpp)
+target_include_directories(ai_planner PRIVATE flightrec/include)
+target_link_libraries(ai_planner PRIVATE Threads::Threads ${FLIGHTREC_PLATFORM_LIBS})
+
+if(QNX)
+    foreach(tgt flightrec_daemon flightrec_ctl veh_ctrl perception_sim ai_planner)
+        target_compile_definitions(${tgt} PRIVATE _QNX_SOURCE)
+    endforeach()
+endif()
+
+install(TARGETS
+    flightrec_daemon
+    flightrec_ctl
+    veh_ctrl
+    perception_sim
+    ai_planner
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)

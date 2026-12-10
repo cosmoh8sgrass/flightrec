@@ -1,0 +1,6 @@
+# Core host tools (mcap_reader_pure.py, foxglove_bridge.py, ai_postmortem.py)
+# require ZERO external dependencies — pure Python 3.10+ stdlib!
+#
+# Optional packages if you enable LZ4/Zstd chunk compression in QNX recordings:
+lz4>=4.3.0
+zstandard>=0.22.0

@@ -1,0 +1,27 @@
+diff --git a/cpp/mcap/include/mcap/crc32.hpp b/cpp/mcap/include/mcap/crc32.hpp
+index 8fbc5a4..0b672ca 100644
+--- a/cpp/mcap/include/mcap/crc32.hpp
++++ b/cpp/mcap/include/mcap/crc32.hpp
+@@ -50,6 +50,8 @@
+ #    ifndef HWCAP_CRC32
+ #      define HWCAP_CRC32 (1UL << 7)
+ #    endif
++#  elif defined(__QNX__) || defined(__QNXNTO__)
++#    include <sys/syspage.h>
+ #  endif
+ #endif
+ 
+@@ -271,6 +273,13 @@ inline bool cpuSupportsArmCrc() {
+   // FEAT_CRC32 is present on every Apple AArch64 CPU (Apple A10 and later,
+   // including all Apple Silicon Macs).
+   return true;
++#  elif defined(__QNX__) || defined(__QNXNTO__)
++#    if defined(AARCH64_CPU_FLAG_CRC32)
++  static const bool supported = (SYSPAGE_ENTRY(cpuinfo)->flags & AARCH64_CPU_FLAG_CRC32) != 0;
++  return supported;
++#    else
++  return false;
++#    endif
+ #  else
+   return false;
+ #  endif

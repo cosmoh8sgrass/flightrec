@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>QNX 8.0 /dev/flightrec — MCAP Black-Box Mission Control</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #131a27;
+      --border: #233047;
+      --text: #e6edf7;
+      --muted: #8ea0bc;
+      --emerald: #1ee38b;
+      --amber: #f5b42e;
+      --crimson: #f24354;
+      --cyan: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+    }
+    h1 { margin: 0; font-size: 1.25rem; letter-spacing: 0.02em; }
+    .sub { color: var(--muted); font-size: 0.85rem; margin-top: 3px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 600;
+      border: 1px solid var(--border); background: var(--panel);
+    }
+    .pill.safe { border-color: var(--emerald); color: var(--emerald); }
+    .pill.warn { border-color: var(--amber); color: var(--amber); }
+    .pill.danger { border-color: var(--crimson); color: var(--crimson); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .span-3 { grid-column: span 3; }
+    .span-6 { grid-column: span 6; }
+    .span-7 { grid-column: span 7; }
+    .span-5 { grid-column: span 5; }
+    .span-12 { grid-column: span 12; }
+    @media (max-width: 960px) {
+      .span-3, .span-5, .span-6, .span-7 { grid-column: span 12; }
+    }
+    .kpi-label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .kpi-val { font-size: 1.55rem; font-weight: 700; margin-top: 4px; }
+    .kpi-sub { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+    h2 { margin: 0 0 10px 0; font-size: 0.98rem; color: #c7d6ee; }
+    canvas {
+      width: 100%; height: 270px; background: #090d14;
+      border-radius: 8px; border: 1px solid #1d273b; display: block;
+    }
+    .controls {
+      display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap;
+    }
+    button, label.btn {
+      background: #1d2a42; color: var(--text); border: 1px solid #32466a;
+      border-radius: 7px; padding: 6px 12px; font-size: 0.82rem; cursor: pointer;
+    }
+    button:hover, label.btn:hover { background: #263858; }
+    input[type="range"] { flex: 1; min-width: 140px; }
+    .summary-box {
+      background: #0d1421; border-left: 3px solid var(--cyan);
+      padding: 12px 14px; border-radius: 6px; line-height: 1.5; font-size: 0.9rem;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #1e293d; }
+    th { color: var(--muted); font-weight: 600; }
+    code { color: var(--cyan); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>QNX 8.0 <code>/dev/flightrec</code> — Foxglove MCAP Black-Box Mission Control</h1>
+      <div class="sub">Foxglove MCAP C++ Port · Kernel <code>_PULSE_CODE_DISCONNECT</code> Crash Seal · Simplex Safety Envelope · AI Post-Mortem</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <span id="verdictPill" class="pill">Loading report…</span>
+      <label class="btn">Load report.json<input id="fileInput" type="file" accept=".json" style="display:none" /></label>
+      <button id="wsBtn">Connect Live WS (8765)</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="card span-3">
+      <div class="kpi-label">MCAP Integrity</div>
+      <div id="kpiIntegrity" class="kpi-val">—</div>
+      <div id="kpiIntegritySub" class="kpi-sub">Footer &amp; Chunk CRC32</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-label">Untrusted AI Peak Cmd</div>
+      <div id="kpiAiPeak" class="kpi-val" style="color:var(--amber)">—</div>
+      <div class="kpi-sub">Safety cap: 14.0 m/s</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-label">QNX Enforced Peak Speed</div>
+      <div id="kpiSafePeak" class="kpi-val" style="color:var(--emerald)">—</div>
+      <div id="kpiClamped" class="kpi-sub">Clamped frames: —</div>
+    </div>
+    <div class="card span-3">
+      <div class="kpi-label">Safe-Stop Recovery</div>
+      <div id="kpiStop" class="kpi-val" style="color:var(--cyan)">—</div>
+      <div id="kpiFinal" class="kpi-sub">Final speed: —</div>
+    </div>
+
+    <div class="card span-7">
+      <h2>Untrusted AI Command vs. QNX Enforced Vehicle Speed (m/s)</h2>
+      <canvas id="speedChart" width="760" height="270"></canvas>
+      <div class="controls">
+        <button id="playBtn">Play Replay</button>
+        <input id="scrub" type="range" min="0" max="0" value="0" />
+        <span id="scrubLabel" style="font-size:0.82rem;color:var(--muted)">t = 0.00s</span>
+      </div>
+    </div>
+
+    <div class="card span-5">
+      <h2>Top-Down 2D Corridor &amp; Safety-Mode Trajectory</h2>
+      <canvas id="mapCanvas" width="520" height="270"></canvas>
+      <div class="kpi-sub" style="margin-top:8px;">
+        <span style="color:var(--emerald)">■ NOMINAL</span> &nbsp;
+        <span style="color:var(--amber)">■ ENVELOPE_CLAMP</span> &nbsp;
+        <span style="color:var(--crimson)">■ SAFE_STOP_FALLBACK</span> &nbsp;
+        <span style="color:#f97316">● Obstacle</span>
+      </div>
+    </div>
+
+    <div class="card span-12">
+      <h2>AI Post-Mortem Executive Analysis</h2>
+      <div id="execSummary" class="summary-box">Load a post-mortem <code>report.json</code> (generated by <code>host/ai_postmortem.py</code>) or start <code>foxglove_bridge.py --report-json ...</code>.</div>
+    </div>
+
+    <div class="card span-6">
+      <h2>QNX Fault Markers (<code>/flightrec/faults</code>)</h2>
+      <table>
+        <thead><tr><th>t (s)</th><th>Kind</th><th>Source</th><th>Reason</th></tr></thead>
+        <tbody id="faultRows"><tr><td colspan="4" style="color:var(--muted)">No faults loaded</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="card span-6">
+      <h2>Safety Mode Transitions</h2>
+      <table>
+        <thead><tr><th>t (s)</th><th>From</th><th>To</th><th>Actual</th><th>AI Cmd</th></tr></thead>
+        <tbody id="transRows"><tr><td colspan="5" style="color:var(--muted)">No transitions loaded</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+<script>
+let series = [];
+let faultList = [];
+let playIdx = 0;
+let playing = false;
+let timer = null;
+
+function modeColor(m) {
+  if (m === 'ENVELOPE_CLAMP') return '#f5b42e';
+  if (m === 'SAFE_STOP_FALLBACK') return '#f24354';
+  return '#1ee38b';
+}
+
+function drawSpeedChart(curIdx) {
+  const c = document.getElementById('speedChart');
+  const ctx = c.getContext('2d');
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  if (!series.length) return;
+
+  const padL = 48, padR = 18, padT = 18, padB = 30;
+  const maxT = Math.max(series[series.length - 1].t, 0.5);
+  const maxY = Math.max(46, ...series.map(p => Math.max(p.ai_speed, p.speed)));
+  const xOf = t => padL + (t / maxT) * (W - padL - padR);
+  const yOf = v => H - padB - (v / maxY) * (H - padT - padB);
+
+  // Grid + 14 m/s safety envelope line
+  ctx.strokeStyle = '#1b263b'; ctx.lineWidth = 1;
+  for (let v = 0; v <= maxY; v += 10) {
+    const y = yOf(v);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+    ctx.fillStyle = '#7b8ea8'; ctx.font = '11px monospace';
+    ctx.fillText(v + '', 10, y + 4);
+  }
+
+  // 14 m/s Safety Cap line
+  ctx.save();
+  ctx.strokeStyle = '#f24354'; ctx.setLineDash([6, 5]); ctx.lineWidth = 1.5;
+  const capY = yOf(14.0);
+  ctx.beginPath(); ctx.moveTo(padL, capY); ctx.lineTo(W - padR, capY); ctx.stroke();
+  ctx.fillStyle = '#f24354'; ctx.font = '11px sans-serif';
+  ctx.fillText('Safety Envelope Cap (14.0 m/s)', padL + 8, capY - 6);
+  ctx.restore();
+
+  // Fault vertical markers
+  faultList.forEach(f => {
+    const fx = xOf(f._rel_s || 0);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(242,67,84,0.55)'; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(fx, padT); ctx.lineTo(fx, H - padB); ctx.stroke();
+    ctx.restore();
+  });
+
+  // Untrusted AI commanded speed (dashed amber)
+  ctx.save();
+  ctx.strokeStyle = '#f5b42e'; ctx.setLineDash([5, 4]); ctx.lineWidth = 2;
+  ctx.beginPath();
+  series.forEach((p, i) => {
+    const x = xOf(p.t), y = yOf(p.ai_speed);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+  ctx.restore();
+
+  // Actual QNX enforced speed (solid emerald)
+  ctx.strokeStyle = '#1ee38b'; ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  series.forEach((p, i) => {
+    const x = xOf(p.t), y = yOf(p.speed);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+
+  // Playhead cursor
+  if (curIdx >= 0 && curIdx < series.length) {
+    const cur = series[curIdx];
+    const cx = xOf(cur.t);
+    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, H - padB); ctx.stroke();
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath(); ctx.arc(cx, yOf(cur.speed), 5, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawMap(curIdx) {
+  const c = document.getElementById('mapCanvas');
+  const ctx = c.getContext('2d');
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  if (!series.length) return;
+
+  const maxX = Math.max(55, ...series.map(p => p.x + 8));
+  const xOf = x => 24 + (x / maxX) * (W - 48);
+  const yOf = y => H / 2 - (y / 12.0) * (H / 2 - 20);
+
+  // Corridor walls y = +-5.5
+  ctx.strokeStyle = '#334461'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(16, yOf(5.5)); ctx.lineTo(W - 16, yOf(5.5)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(16, yOf(-5.5)); ctx.lineTo(W - 16, yOf(-5.5)); ctx.stroke();
+
+  // Obstacle at (35, 4)
+  ctx.fillStyle = '#f97316';
+  ctx.beginPath(); ctx.arc(xOf(35), yOf(4), 7, 0, Math.PI * 2); ctx.fill();
+
+  // Trajectory segments colored by safety mode
+  for (let i = 1; i <= Math.min(curIdx, series.length - 1); i++) {
+    ctx.strokeStyle = modeColor(series[i].mode);
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(xOf(series[i - 1].x), yOf(series[i - 1].y));
+    ctx.lineTo(xOf(series[i].x), yOf(series[i].y));
+    ctx.stroke();
+  }
+
+  const p = series[Math.min(curIdx, series.length - 1)];
+  ctx.save();
+  ctx.translate(xOf(p.x), yOf(p.y));
+  ctx.rotate(-p.yaw);
+  ctx.fillStyle = modeColor(p.mode);
+  ctx.fillRect(-10, -5, 20, 10);
+  ctx.restore();
+}
+
+function renderAll(idx) {
+  playIdx = idx;
+  document.getElementById('scrub').value = idx;
+  if (series[idx]) {
+    document.getElementById('scrubLabel').textContent =
+      `t = ${series[idx].t.toFixed(2)}s · ${series[idx].mode} · ${series[idx].speed.toFixed(1)} m/s`;
+  }
+  drawSpeedChart(idx);
+  drawMap(idx);
+}
+
+function applyReport(r) {
+  series = r.telemetry_series || [];
+  faultList = r.faults || [];
+  const pill = document.getElementById('verdictPill');
+  pill.textContent = `VERDICT: ${r.verdict}`;
+  pill.className = 'pill ' + (r.verdict === 'SAFE_CONTAINED' || r.verdict === 'NOMINAL' ? 'safe' : 'danger');
+
+  document.getElementById('kpiIntegrity').textContent =
+    r.integrity.has_valid_footer && r.integrity.crc_errors === 0 ? 'VERIFIED' : 'CHECK';
+  document.getElementById('kpiIntegritySub').textContent =
+    `${r.integrity.messages_count} msgs · ${r.integrity.chunks_verified} CRC chunks · 0 errors`;
+  document.getElementById('kpiAiPeak').textContent = `${r.metrics.peak_ai_cmd_speed_mps} m/s`;
+  document.getElementById('kpiSafePeak').textContent = `${r.metrics.peak_enforced_speed_mps} m/s`;
+  document.getElementById('kpiClamped').textContent = `Clamped frames: ${r.metrics.clamped_frames}`;
+  document.getElementById('kpiStop').textContent =
+    r.metrics.time_to_safe_stop_s != null ? `${r.metrics.time_to_safe_stop_s}s` : 'Active';
+  document.getElementById('kpiFinal').textContent = `Final speed: ${r.metrics.final_speed_mps} m/s`;
+  document.getElementById('execSummary').textContent = r.executive_summary;
+
+  document.getElementById('faultRows').innerHTML = faultList.length
+    ? faultList.map(f => `<tr><td>+${(f._rel_s||0).toFixed(3)}</td><td><code>${f.fault_kind}</code></td><td>${f.source}</td><td>${f.reason}</td></tr>`).join('')
+    : '<tr><td colspan="4" style="color:var(--muted)">No fault markers recorded</td></tr>';
+
+  const trs = r.mode_transitions || [];
+  document.getElementById('transRows').innerHTML = trs.map(t =>
+    `<tr><td>+${t.rel_s.toFixed(3)}</td><td><code>${t.from}</code></td><td><code>${t.to}</code></td><td>${t.speed_mps}</td><td>${t.ai_cmd_speed_mps}</td></tr>`
+  ).join('');
+
+  const scrub = document.getElementById('scrub');
+  scrub.max = Math.max(0, series.length - 1);
+  renderAll(Math.max(0, series.length - 1));
+}
+
+document.getElementById('scrub').addEventListener('input', e => renderAll(Number(e.target.value)));
+document.getElementById('playBtn').addEventListener('click', () => {
+  playing = !playing;
+  document.getElementById('playBtn').textContent = playing ? 'Pause' : 'Play Replay';
+  if (playing) {
+    if (playIdx >= series.length - 1) playIdx = 0;
+    timer = setInterval(() => {
+      if (playIdx >= series.length - 1) { playing = false; clearInterval(timer); document.getElementById('playBtn').textContent = 'Play Replay'; return; }
+      renderAll(playIdx + 1);
+    }, 55);
+  } else if (timer) {
+    clearInterval(timer);
+  }
+});
+
+document.getElementById('fileInput').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  applyReport(JSON.parse(await f.text()));
+});
+
+// Live Foxglove WebSocket (`foxglove.websocket.v1`) listener mode
+document.getElementById('wsBtn').addEventListener('click', () => {
+  const ws = new WebSocket('ws://127.0.0.1:8765', ['foxglove.websocket.v1']);
+  ws.binaryType = 'arraybuffer';
+  let telemChId = null, faultChId = null, t0 = null;
+  ws.onopen = () => {
+    document.getElementById('verdictPill').textContent = 'LIVE WS CONNECTED';
+    document.getElementById('verdictPill').className = 'pill safe';
+  };
+  ws.onmessage = ev => {
+    if (typeof ev.data === 'string') {
+      const m = JSON.parse(ev.data);
+      if (m.op === 'advertise') {
+        const subs = [];
+        for (const ch of m.channels) {
+          if (ch.topic === '/vehicle/telemetry') { telemChId = ch.id; subs.push({ id: 1, channelId: ch.id }); }
+          if (ch.topic === '/flightrec/faults') { faultChId = ch.id; subs.push({ id: 2, channelId: ch.id }); }
+        }
+        if (subs.length) ws.send(JSON.stringify({ op: 'subscribe', subscriptions: subs }));
+      }
+    } else {
+      const dv = new DataView(ev.data);
+      const op = dv.getUint8(0);
+      if (op !== 1) return;
+      const subId = dv.getUint32(1, true);
+      const tsNs = Number(dv.getBigUint64(5, true));
+      if (t0 === null) t0 = tsNs;
+      const text = new TextDecoder().decode(new Uint8Array(ev.data, 13));
+      const obj = JSON.parse(text);
+      if (subId === 1) {
+        series.push({
+          t: (tsNs - t0) / 1e9, x: obj.x_m, y: obj.y_m, yaw: obj.heading_rad,
+          speed: obj.speed_mps, ai_speed: obj.ai_cmd_speed_mps,
+          safe_speed: obj.safe_cmd_speed_mps, mode: obj.safety_mode
+        });
+        if (series.length > 300) series.shift();
+        document.getElementById('scrub').max = series.length - 1;
+        renderAll(series.length - 1);
+      }
+    }
+  };
+});
+
+// Auto-load /report.json when served by foxglove_bridge.py
+fetch('/report.json').then(r => r.ok ? r.json() : null).then(d => { if (d) applyReport(d); }).catch(() => {});
+</script>
+</body>
+</html>

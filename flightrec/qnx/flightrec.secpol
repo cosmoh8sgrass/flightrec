@@ -1,0 +1,46 @@
+# QNX OS 8.0 Security Policy (secpol) for /dev/flightrec Black-Box Architecture
+#
+# Compile on host with:
+#   secpolcompile -o secpol.bin flightrec.secpol
+# Load in IFS startup script before launching daemons:
+#   secpolpush /etc/system/config/secpol.bin
+#
+# Note: Filesystem access to /data/flightrec is governed by standard POSIX
+# UID/GID ownership and permissions (chmod/chown), not secpol path rules.
+#
+# Principle of least privilege:
+#   - flightrec_t     : Owns /dev/flightrec pathname attachment & SCHED_FIFO prio 1-25.
+#   - veh_ctrl_t      : Safety-critical vehicle controller (SCHED_FIFO prio 1-30).
+#   - perception_t    : Sensor/perception publisher (unprivileged client).
+#   - ai_planner_t    : Untrusted AI planner — strictly sandboxed! Zero prio elevation,
+#                       zero pathspace/hardware/memory abilities; may only connect to flightrec_t.
+
+type flightrec_t;
+type veh_ctrl_t;
+type perception_t;
+type ai_planner_t;
+
+# /dev/flightrec resource manager capabilities
+allow flightrec_t self:ability {
+    pathspace
+    prio:1-25
+    channel_connect
+    nonroot
+};
+allow_attach flightrec_t /dev/flightrec;
+
+# Safety controller: allowed to elevate SCHED_FIFO priority and connect to /dev/flightrec
+allow veh_ctrl_t self:ability {
+    prio:1-30
+    nonroot
+};
+allow veh_ctrl_t flightrec_t:channel connect;
+
+# Perception publisher: unprivileged client of /dev/flightrec
+allow perception_t self:ability nonroot;
+allow perception_t flightrec_t:channel connect;
+
+# Untrusted AI planner: NO priority elevation, NO pathspace, NO physical memory,
+# NO ability to touch hardware or tamper with recordings.
+allow ai_planner_t self:ability nonroot;
+allow ai_planner_t flightrec_t:channel connect;

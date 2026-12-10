@@ -1,0 +1,7 @@
+*.sh text eol=lf
+*.mk text eol=lf
+Makefile text eol=lf
+*.patch text eol=lf
+*.cmake text eol=lf
+*.build text eol=lf
+*.secpol text eol=lf

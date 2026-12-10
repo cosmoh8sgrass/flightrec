@@ -1,0 +1,96 @@
+// 3D Corridor & Obstacle Perception Publisher for Foxglove Studio 3D.
+// Publishes road corridor markers and obstacle cylinders into /dev/flightrec.
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <cstdlib>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <thread>
+
+#include "flightrec/client.hpp"
+#include "flightrec/foxglove_schemas.hpp"
+
+namespace {
+std::atomic<bool> g_stop{false};
+void on_sig(int) { g_stop.store(true); }
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string device_path;
+  int duration_ms = 0;
+
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    if (a == "--device" && i + 1 < argc) device_path = argv[++i];
+    else if (a == "--duration-ms" && i + 1 < argc) duration_ms = std::atoi(argv[++i]);
+  }
+
+  std::signal(SIGINT, on_sig);
+  std::signal(SIGTERM, on_sig);
+
+  flightrec::Client client;
+  for (int attempt = 0; attempt < 30 && !g_stop.load(); ++attempt) {
+    if (client.connect(device_path)) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  if (!client.is_connected()) {
+    std::cerr << "[perception_sim] Could not connect to /dev/flightrec\n";
+    return EXIT_FAILURE;
+  }
+
+  client.register_client("perception_sim", FLIGHTREC_CRIT_SENSOR, 2500);
+  uint16_t scene_schema = client.register_schema(
+      flightrec::schemas::kFoxgloveSceneUpdateName, "jsonschema",
+      flightrec::schemas::kFoxgloveSceneUpdateJson);
+  uint16_t ch_obs = client.register_channel("/scene/obstacles", "json", scene_schema);
+
+  const auto start = std::chrono::steady_clock::now();
+  uint32_t seq = 0;
+
+  while (!g_stop.load()) {
+    auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - start)
+                          .count();
+    if (duration_ms > 0 && elapsed_ms >= duration_ms) break;
+
+    const uint64_t ts_ns = flightrec::realtime_now_ns();
+    const uint64_t sec = ts_ns / 1000000000ULL;
+    const uint64_t nsec = ts_ns % 1000000000ULL;
+    const double ped_y = 4.0 + 1.5 * std::sin(static_cast<double>(seq) * 0.12);
+
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(3)
+        << "{\"deletions\":[],\"entities\":["
+        << "{\"timestamp\":{\"sec\":" << sec << ",\"nsec\":" << nsec << "},"
+        << "\"frame_id\":\"map\",\"id\":\"road_corridor\","
+        << "\"lifetime\":{\"sec\":2,\"nsec\":0},\"frame_locked\":false,"
+        << "\"cubes\":["
+        << "{\"pose\":{\"position\":{\"x\":40.0,\"y\":-5.5,\"z\":0.4},\"orientation\":{\"x\":0,\"y\":0,\"z\":0,\"w\":1}},"
+        << "\"size\":{\"x\":100.0,\"y\":0.3,\"z\":0.8},\"color\":{\"r\":0.35,\"g\":0.42,\"b\":0.52,\"a\":0.7}},"
+        << "{\"pose\":{\"position\":{\"x\":40.0,\"y\":5.5,\"z\":0.4},\"orientation\":{\"x\":0,\"y\":0,\"z\":0,\"w\":1}},"
+        << "\"size\":{\"x\":100.0,\"y\":0.3,\"z\":0.8},\"color\":{\"r\":0.35,\"g\":0.42,\"b\":0.52,\"a\":0.7}}"
+        << "]},"
+        << "{\"timestamp\":{\"sec\":" << sec << ",\"nsec\":" << nsec << "},"
+        << "\"frame_id\":\"map\",\"id\":\"dynamic_obstacles\","
+        << "\"lifetime\":{\"sec\":1,\"nsec\":0},\"frame_locked\":false,"
+        << "\"cylinders\":["
+        << "{\"pose\":{\"position\":{\"x\":35.0,\"y\":" << ped_y << ",\"z\":0.9},\"orientation\":{\"x\":0,\"y\":0,\"z\":0,\"w\":1}},"
+        << "\"size\":{\"x\":0.8,\"y\":0.8,\"z\":1.8},\"bottom_scale\":1.0,\"top_scale\":1.0,"
+        << "\"color\":{\"r\":0.95,\"g\":0.35,\"b\":0.15,\"a\":0.95}},"
+        << "{\"pose\":{\"position\":{\"x\":62.0,\"y\":-2.2,\"z\":0.7},\"orientation\":{\"x\":0,\"y\":0,\"z\":0,\"w\":1}},"
+        << "\"size\":{\"x\":1.4,\"y\":1.4,\"z\":1.4},\"bottom_scale\":1.0,\"top_scale\":0.7,"
+        << "\"color\":{\"r\":0.95,\"g\":0.78,\"b\":0.15,\"a\":0.9}}"
+        << "]}]}";
+
+    client.publish_json(ch_obs, seq++, oss.str(), ts_ns);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+
+  client.disconnect(true);
+  return EXIT_SUCCESS;
+}

@@ -81,7 +81,7 @@
         }
       ]
     },
-    "Log!qnx_logs": {
+    "RosOut!qnx_logs": {
       "searchTerms": [],
       "minLogLevel": 1,
       "topicToRender": "/flightrec/logs"
@@ -96,7 +96,7 @@
       "first": "Plot!qnx_speed",
       "second": {
         "first": "StateTransitions!qnx_mode",
-        "second": "Log!qnx_logs",
+        "second": "RosOut!qnx_logs",
         "direction": "column",
         "splitPercentage": 38
       },

@@ -77,56 +77,150 @@ qemu-system-x86_64 \
 ## Step 2: Instrument a QNX 8.0 Binary with AddressSanitizer & UBSan
 Duration: 10:00
 
-QNX SDP 8.0 ships full compiler-runtime support for **AddressSanitizer (`libasan.so`)** and **UndefinedBehaviorSanitizer (`libubsan.so`)** directly inside `qcc` and `q++`.
+`qcc` and `q++` accept `-fsanitize=address,undefined`. The sanitizer runtimes, `libasan.so.8` and `libubsan.so.1`, come with the SDP package **`com.qnx.qnx800.target.tools.cpp`** (version 12.2.0.01008 or later). Check that your installation has them, and install or update that package in the QNX Software Center if it does not:
 
-Create a small reproducer `buggy_sensor.cpp` that simulates a malformed telemetry packet overflowing a fixed sensor buffer:
+```bash
+ls $QNX_TARGET/x86_64/lib/libasan.so.8 $QNX_TARGET/x86_64/lib/libubsan.so.1
+```
+
+The companion `buggy_sensor.cpp` in this folder simulates a malformed telemetry packet overflowing a fixed label field. With `--ubsan` it triggers a signed integer overflow instead:
 
 ```cpp
+// Codelab Step 2 companion reproducer:
+//   - Default: intentional 5-byte heap-buffer-overflow trapped by AddressSanitizer
+//   - `--ubsan`: intentional signed integer overflow trapped by UBSan
+//
+// Build for QNX 8.0 x86_64:
+//   q++ -Vgcc_ntox86_64 -std=c++17 -g -O1 -fsanitize=address,undefined \
+//       -fno-omit-frame-pointer buggy_sensor.cpp -o buggy_sensor_asan -lasan -lubsan   (run: on -ad ./buggy_sensor_asan)
+
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <vector>
 
 struct TelemetryPacket {
   uint32_t channel;
   char     label[16];
 };
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc > 1 && std::strcmp(argv[1], "--ubsan") == 0) {
+    // Intentional signed integer overflow (trapped by -fsanitize=undefined)
+    volatile int32_t tick_us = INT32_MAX - 10;
+    int32_t next_tick = tick_us + 50;
+    std::printf("Next tick=%d\n", next_tick);
+    return 0;
+  }
+
+  const char* incoming = (argc > 1) ? argv[1] : "QNX8_OVERFLOW_PAYLOAD";
+  const size_t len = std::strlen(incoming);
+
   auto* pkt = new TelemetryPacket();
   pkt->channel = 1;
-  // Intentional 5-byte heap-buffer-overflow past pkt->label[16]
-  std::memcpy(pkt->label, "QNX8_OVERFLOW_PAYLOAD", 21);
-  std::printf("Channel %u label=%s\n", pkt->channel, pkt->label);
+  // Intentional heap-buffer-overflow (21 bytes into 16-byte label field,
+  // overflowing 5 bytes past the 20-byte TelemetryPacket allocation)
+  std::memcpy(pkt->label, incoming, len);
+  std::printf("Channel %u label=%.16s\n", pkt->channel, pkt->label);
   delete pkt;
   return 0;
 }
 ```
 
-Cross-compile with ASan + UBSan enabled for QNX 8.0 `x86_64`:
+Cross-compile with ASan + UBSan for QNX 8.0 `x86_64`. Two things differ from Linux, and both showed up on a real QNX OS 8.0 target:
+
+- `q++` does not link the sanitizer runtimes for you. Without `-lasan -lubsan` the link fails with `undefined reference to '__asan_init'`.
+- The QNX ASan runtime will not start with address-space layout randomization on (`This sanitizer is not compatible with enabled ASLR`). Launch the binary with `on -ad`, which starts it with ASLR disabled.
 
 ```bash
 q++ -Vgcc_ntox86_64 -std=c++17 -g -O1 \
-    -fsanitize=address,undefined \
-    -fno-omit-frame-pointer \
-    buggy_sensor.cpp -o buggy_sensor_asan
+    -fsanitize=address,undefined -fno-omit-frame-pointer \
+    buggy_sensor.cpp -o buggy_sensor_asan -lasan -lubsan
+
+scp -P 2222 buggy_sensor_asan \
+    $QNX_TARGET/x86_64/lib/libasan.so.8 $QNX_TARGET/x86_64/lib/libubsan.so.1 \
+    root@127.0.0.1:/tmp/
+ssh -p 2222 root@127.0.0.1 \
+    'cd /tmp && LD_LIBRARY_PATH=/tmp:/usr/lib:/lib on -ad ./buggy_sensor_asan'
 ```
 
-> **Important:** Make sure the QNX target image includes `libasan.so` and `libubsan.so` from `$QNX_TARGET/x86_64/lib/` (or copy them alongside the binary and set `LD_LIBRARY_PATH`).
+Output from QNX OS 8.0 x86_64 in QEMU (Dec 10 2026), shadow map trimmed:
 
-Deploy and run on QNX 8.0 QEMU:
+```text
+=================================================================
+==1126421==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x00000ae00b94 at pc 0x00010006433e bp 0x000000081c30 sp 0x0000000813d8
+WRITE of size 21 at 0x00000ae00b94 thread T0
+    #0 0x10006433d  (/data/var/tmp/libasan.so.8+0x2833d)
+    #1 0x80498b0  (/data/var/tmp/buggy_sensor_asan+0x18b0)
+    #2 0x8049645  (/data/var/tmp/buggy_sensor_asan+0x1645)
+
+0x00000ae00b94 is located 0 bytes to the right of 20-byte region [0x00000ae00b80,0x00000ae00b94)
+allocated by thread T0 here:
+    #0 0x10009279f  (/data/var/tmp/libasan.so.8+0x5679f)
+    #1 0x100cfc11f  (/system/lib/libc++.so.2+0xe111f)
+    #2 0x80497bc  (/data/var/tmp/buggy_sensor_asan+0x17bc)
+    #3 0x8049645  (/data/var/tmp/buggy_sensor_asan+0x1645)
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow (/data/var/tmp/libasan.so.8+0x2833d)
+=>0x0003015c0170: 00 00[04]fa fa fa fa fa fa fa fa fa fa fa fa fa
+==1126421==ABORTING
+```
+
+ASan stops the process at the 21-byte write into the 20-byte `TelemetryPacket`, before the bad label is printed; the rest of the system keeps running. The target has no symbolizer, so frames are printed as offsets. Resolve them on the host with the cross `addr2line`:
 
 ```bash
-scp -P 2222 buggy_sensor_asan \
-    "$QNX_TARGET/x86_64/lib/libasan.so"* \
-    "$QNX_TARGET/x86_64/lib/libubsan.so"* \
-    qnxuser@127.0.0.1:/tmp/
-
-ssh -p 2222 qnxuser@127.0.0.1 \
-    'LD_LIBRARY_PATH=/tmp ASAN_OPTIONS=abort_on_error=1:symbolize=1 /tmp/buggy_sensor_asan'
+ntox86_64-addr2line -Cfpe buggy_sensor_asan 0x18b0 0x17bc
+# main at buggy_sensor.cpp:35   <- the memcpy
+# main at buggy_sensor.cpp:31   <- the new TelemetryPacket
 ```
 
-ASan immediately traps the 5-byte overrun with an exact QNX stack trace and terminates the faulty process — leaving the rest of the QNX microkernel completely untouched.
+The same binary with `--ubsan` reports the overflow and carries on, because UBSan recovers by default:
+
+```text
+# on -ad ./buggy_sensor_asan --ubsan
+buggy_sensor.cpp:23:35: runtime error: signed integer overflow: 2147483637 + 50 cannot be represented in type 'int'
+Next tick=-2147483609
+```
+
+Add `-fno-sanitize-recover=undefined` to make UBSan abort instead.
+
+### No sanitizer runtime? Two checks that need none
+
+If you cannot install the runtime, two checks still work on every SDP 8.0 installation. `make QNX=1 buggy_sensor_ubsan buggy_sensor` builds both binaries below (plain `make QNX=1` also builds the ASan one).
+
+**UBSan in trap mode.** `-fsanitize-undefined-trap-on-error` compiles each check into a trap instruction, so no `libubsan.so` is needed; a violation raises `SIGILL`:
+
+```bash
+q++ -Vgcc_ntox86_64 -std=c++17 -g -O1 -fsanitize=undefined -fsanitize-undefined-trap-on-error \
+    buggy_sensor.cpp -o buggy_sensor_ubsan
+```
+
+**`librcheck`**, QNX's malloc-checking library, ships with every SDP 8.0 (`$QNX_TARGET/x86_64/usr/lib/librcheck.so.1`). Build the reproducer without instrumentation and preload the library; `MALLOC_CKACCESS=1` checks `memcpy`/`str*` calls against the real allocation size, and `MALLOC_ACTION=1` aborts on the first error:
+
+```bash
+q++ -Vgcc_ntox86_64 -std=c++17 -g -O0 buggy_sensor.cpp -o buggy_sensor
+scp -P 2222 buggy_sensor buggy_sensor_ubsan "$QNX_TARGET/x86_64/usr/lib/librcheck.so.1" root@127.0.0.1:/tmp/
+```
+
+Output from QNX OS 8.0 x86_64 in QEMU (Dec 10 2026):
+
+```text
+# cd /tmp && ln -sf librcheck.so.1 librcheck.so && export LD_LIBRARY_PATH=/tmp
+# ./buggy_sensor                       # no checking: the overflow goes unnoticed
+Channel 1 label=QNX8_OVERFLOW_PA
+exit status 0
+# ./buggy_sensor_ubsan --ubsan         # signed overflow -> trap
+Illegal instruction (core dumped)
+exit status 132
+# LD_PRELOAD=librcheck.so MALLOC_FILLAREA=1 MALLOC_CKACCESS=1 MALLOC_ACTION=1 ./buggy_sensor SHORT
+Channel 1 label=SHORT                  # in-bounds control run is clean
+exit status 0
+# LD_PRELOAD=librcheck.so MALLOC_FILLAREA=1 MALLOC_CKACCESS=1 MALLOC_ACTION=1 ./buggy_sensor
+Abort (core dumped)                    # stopped inside memcpy, before the bad label is printed
+exit status 134
+```
+
+`scripts/verify_qnx_phase2.sh` runs the ASan path when `libasan.so.8` is in `$QNX_TARGET`, and these two checks otherwise.
 
 ### Useful `ASAN_OPTIONS` on QNX 8.0
 
@@ -257,7 +351,15 @@ python3 host/foxglove_bridge.py \
   --report-json recordings/qnx8-run/report.json
 ```
 
-Open **Foxglove Studio** -> **Open Connection** -> **Foxglove WebSocket** -> `ws://127.0.0.1:8765` (or simply drag and drop any `incident_*.mcap` file into Foxglove Studio) to watch the 3D ego vehicle shift from **emerald (`NOMINAL`)** to **amber (`ENVELOPE_CLAMP`)** to **crimson (`SAFE_STOP_FALLBACK`)** right up to the exact millisecond the untrusted AI crashed.
+Open **Foxglove Studio** -> **Open Connection** -> **Foxglove WebSocket** -> `ws://127.0.0.1:8765` (or simply drag and drop any `incident_*.mcap` file into Foxglove Studio) to watch the 3D ego vehicle shift from **emerald (`NOMINAL`)** to **amber (`ENVELOPE_CLAMP`)** to **crimson (`SAFE_STOP_FALLBACK`)** right up to the exact millisecond the untrusted AI crashed. Import `host/foxglove_studio_layout.json` (**Layouts -> Import from file**) for the four-panel view below.
+
+![QNX 8.0 recording in the 3D layout: the ego vehicle in ENVELOPE_CLAMP, clamped to 14.0 m/s, with the pedestrian ahead](img/qnx8-3d-envelope-clamp.png)
+
+![The same recording 2 s later: SAFE_STOP_FALLBACK after the planner missed its 350 ms deadline](img/qnx8-3d-safe-stop.png)
+
+These two frames are from a real QNX 8.0 recording (`flightrec_live_*.mcap`, LZ4 chunks), opened in [Lichtblick](https://github.com/lichtblick-suite/lichtblick) 1.31, the open-source continuation of Foxglove Studio, which reads the same layout file. The Mission Control dashboard served by `foxglove_bridge.py` shows the same run:
+
+![Mission Control dashboard replaying the QNX 8.0 recording: SAFE_CONTAINED, 674 messages, 11 CRC-checked LZ4 chunks](img/mission-control.png)
 
 ---
 
@@ -266,7 +368,7 @@ Duration: 1:00
 
 You have built and verified a complete QNX OS 8.0 debugging and black-box recording pipeline in QEMU:
 
-- **Compile-time & runtime safety:** Caught heap/UB bugs on QNX 8.0 with `qcc -fsanitize=address,undefined`.
+- **Compile-time & runtime safety:** Caught a heap-buffer-overflow and a signed overflow on QNX 8.0 with `-fsanitize=address,undefined` (linked with `-lasan -lubsan`, run under `on -ad`), and the same bugs without the sanitizer runtime using UBSan trap mode and `librcheck`.
 - **Microkernel fault detection:** Used QNX `io_funcs.close_ocb` (`_PULSE_CODE_DISCONNECT`) and `SIGEV_PULSE` timer watchdogs to catch both crashes and deadlocks deterministically.
 - **Industry-standard black-box telemetry:** Ported **Foxglove MCAP** to QNX 8.0 and sealed CRC32-verified, `fsync()`-durable `.mcap` snapshots viewable directly in Foxglove Studio.
 
@@ -275,4 +377,4 @@ You have built and verified a complete QNX OS 8.0 debugging and black-box record
 - Harden the process boundaries with `secpolcompile -o secpol.bin flightrec/qnx/flightrec.secpol` so `ai_planner` cannot touch hardware or elevate scheduling priority.
 - Cross-compile `ports/mcap` for `aarch64le` (`./scripts/build_qnx.sh aarch64le`) and deploy on a Raspberry Pi 5 with hardware sensors.
 
-> **Verification note:** Confirm `libasan.so` / `libubsan.so` paths inside your installed `$QNX_TARGET/x86_64/lib/` (or `$QNX_TARGET/aarch64le/lib/`) and validate final target execution on your QNX 8.0 QEMU image.
+> **Verification note:** Every step, including the AddressSanitizer and UBSan runs, UBSan trap mode and the `librcheck` check, was run on QNX OS 8.0 x86_64 in QEMU/KVM on Dec 10 2026, with SDP 8.0 and `com.qnx.qnx800.target.tools.cpp` 12.2.0.01008.

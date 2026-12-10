@@ -4,7 +4,7 @@
 //
 // Build for QNX 8.0 x86_64:
 //   q++ -Vgcc_ntox86_64 -std=c++17 -g -O1 -fsanitize=address,undefined \
-//       -fno-omit-frame-pointer buggy_sensor.cpp -o buggy_sensor_asan
+//       -fno-omit-frame-pointer buggy_sensor.cpp -o buggy_sensor_asan -lasan -lubsan   (run: on -ad ./buggy_sensor_asan)
 
 #include <climits>
 #include <cstdint>

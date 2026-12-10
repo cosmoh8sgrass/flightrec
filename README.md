@@ -66,7 +66,7 @@ Physical AI systems run untrusted, non-deterministic AI planners alongside deter
 | **Kernel Crash Detection** | `flightrec/daemon/resmgr_qnx.cpp` — `flightrec_close_ocb` triggered by Neutrino `_PULSE_CODE_DISCONNECT` when a client dies without `DCMD_FLIGHTREC_UNREGISTER_CLIENT` |
 | **Deterministic Watchdog Pulse** | `flightrec/daemon/resmgr_qnx.cpp` — `pulse_attach`, `message_connect`, `SIGEV_PULSE_INIT`, `timer_create(CLOCK_MONOTONIC)` (100 ms periodic pulse) |
 | **Real-Time Scheduling & Syspage** | `flightrec/daemon/resmgr_qnx.cpp`, `mcap_sink.cpp`, `veh_ctrl.cpp` — `pthread_setschedparam(SCHED_FIFO)`, `SYSPAGE_ENTRY(qtime)->cycles_per_sec`, `_syspage_ptr->num_cpu` |
-| **Upstream QNX Port Patch** | `ports/mcap/patches/0001-qnx8-aarch64-crc32.patch` — `<sys/syspage.h>`, `SYSPAGE_ENTRY(cpuinfo)->flags`, `AARCH64_CPU_FLAG_CRC32` |
+| **Upstream QNX Port Patch** | `ports/mcap/patches/0001-qnx8-aarch64-crc32.patch` — `<sys/syspage.h>`, `SYSPAGE_ENTRY(cpuinfo)->flags`, `AARCH64_CPU_FLAG_CRC32`. The check is guarded by `#if defined(AARCH64_CPU_FLAG_CRC32)`: SDP 8.0's `aarch64/syspage.h` does not define that flag (it has AES, PMULL, SHA*, LSE, SVE and others), so on SDP 8.0 it compiles out and MCAP keeps its software CRC32. |
 | **Security Policy & Buildfile** | `flightrec/qnx/flightrec.secpol` (`secpolcompile` / `secpolpush`), `flightrec/qnx/flightrec.build` (`mkifs`) |
 
 ---
@@ -103,6 +103,10 @@ mkqnximage --type=qemu --arch=x86_64 --ssh-ident=$HOME/.ssh/id_ed25519.pub --bui
 # Deploys QNX binaries to QEMU, runs mcap_qnx_tests + /dev/flightrec crash sequence,
 # pulls back .mcap recordings, and runs AI Post-Mortem:
 ./scripts/deploy_and_demo_qnx.sh
+
+# Or run the whole Phase-2 sweep: syspage CRC32 check, LZ4+Zstd builds for x86_64 and
+# aarch64le, codelab ASan/UBSan on target, LZ4 crash demo + qnx_mcap_info, secpol_verify:
+./scripts/verify_qnx_phase2.sh
 ```
 
 ### 4. View in Foxglove Studio 3D & Mission Control Dashboard
@@ -116,6 +120,8 @@ python3 host/foxglove_bridge.py \
   --report-json recordings/qnx8-run/report.json
 ```
 Open **Foxglove Studio** → *Layout → Import from file* → [`host/foxglove_studio_layout.json`](host/foxglove_studio_layout.json) → *Open Connection* → *Foxglove WebSocket* → `ws://127.0.0.1:8765`, or visit `http://127.0.0.1:8080` to use the interactive **AI Prompt Deck** and post-mortem replay.
+
+The layout was checked in [Lichtblick](https://github.com/lichtblick-suite/lichtblick) 1.31, the open-source continuation of Foxglove Studio, which reads the same layout files: the 3D panel follows `base_link` with the ego vehicle turning emerald → amber → crimson, and the Plot, State Transitions and Log panels fill from both a QNX-recorded `.mcap` and the live `ws://127.0.0.1:8765` bridge.
 
 ---
 
@@ -133,12 +139,22 @@ To verify the patched `foxglove/mcap` library, multi-process crash simulation, M
 | C++ `mcap_qnx_tests` + `/dev/flightrec` engine + publishers | Linux / WSL2 (`g++ -std=c++17 -Wall -Wextra`) | 4/4 C++ tests + live runaway/crash demo pass |
 | Host MCAP CRC reader, `foxglove.websocket.v1` bridge, AI Post-Mortem | Linux / WSL2 (`python3 -m unittest`) | 4/4 Python tests pass (`VERDICT: SAFE_CONTAINED`) |
 | Codelab frontmatter & schema | QNX `codelab-meta.js` | 0 warnings, `status: published` valid |
-| Native QNX SDP 8.0 cross-compile (`q++` gcc 12.2.0, `resmgr_qnx.cpp`) | **QNX SDP 8.0** (`com.qnx.qnx800` 8.0.0.00141), WSL2 Debian 13 host | All 6 `x86_64` binaries build with 0 errors |
+| Native QNX SDP 8.0 cross-compile (`q++` gcc 12.2.0, `resmgr_qnx.cpp`) | **QNX SDP 8.0** (`com.qnx.qnx800` 8.0.0.00141), WSL2 Debian 13 host | All 8 binaries build with 0 errors |
+| liblz4 1.10.0 + libzstd 1.5.6 + `qnx-mcap` with LZ4 & Zstd (`./scripts/build_qnx_compression.sh all`) | **QNX SDP 8.0**, `x86_64` **and** `aarch64le` | Both architectures build: `mcap_qnx_tests`, `qnx_mcap_info`, `flightrec_daemon`, `flightrec_ctl`, `veh_ctrl`, `perception_sim`, `ai_planner`, `secpol_verify` |
 | `secpolcompile flightrec.secpol` | **QNX SDP 8.0** | Compiles cleanly → `secpol.bin` |
-| `mcap_qnx_tests` on target | **QNX OS 8.0 x86_64 in QEMU/KVM** (`mkqnximage`) | 4/4 pass · 165,024 msg/s, 40.3 MB/s (20k × 256 B) |
-| `/dev/flightrec` crash-isolation demo on target | **QNX OS 8.0 x86_64 in QEMU/KVM** | `_PULSE_CODE_DISCONNECT` crash detected · 3 snapshots sealed · 540/540 msgs written, 0 ring drops · post-mortem `SAFE_CONTAINED`, 0 CRC errors |
+| `mcap_qnx_tests` on target | **QNX OS 8.0 x86_64 in QEMU/KVM** (`mkqnximage`) | 8/8 pass · LZ4 3,244,983 msg/s at 8.11× · Zstd 1,817,771 msg/s at 12.11× · uncompressed 288,291 msg/s (20k × 277 B) |
+| `/dev/flightrec` crash-isolation demo on target (`--compression lz4`) | **QNX OS 8.0 x86_64 in QEMU/KVM** | `_PULSE_CODE_DISCONNECT` crash detected · 3 snapshots sealed · 674/674 msgs written, 0 ring drops · IPC ingest p50 8.41 µs, p99 461.26 µs (`ClockCycles()`) |
+| `qnx_mcap_info --verify-crc` on target | **QNX OS 8.0 x86_64 in QEMU/KVM** | 11 chunks, 674 messages, 8 channels (incl. `/tf`), 0 CRC errors → PASS |
+| AI post-mortem of the QNX recording | Linux / WSL2 | `SAFE_CONTAINED` · lz4 10.15× · time to safe stop 2.146 s · 0 CRC errors |
+| Codelab ASan + UBSan (`-fsanitize=address,undefined -lasan -lubsan`, run with `on -ad`) | **QNX OS 8.0 x86_64 in QEMU/KVM** | ASan reports the `heap-buffer-overflow` (21-byte write into a 20-byte object); UBSan reports the signed overflow; clean control run exits 0 |
+| Codelab without sanitizer runtime (UBSan trap mode, `librcheck`) | **QNX OS 8.0 x86_64 in QEMU/KVM** | Trap → `SIGILL` (exit 132) · `librcheck` aborts in `memcpy` (exit 134), control run exits 0 |
+| `secpol_verify` (unconfined diagnostic run) | **QNX OS 8.0 x86_64 in QEMU/KVM** | Legitimate `/dev/flightrec` access allowed; the two denial checks report `WARN` as expected without `on -T ai_planner_t` and a boot-time policy |
+| Foxglove layout (`host/foxglove_studio_layout.json`) | Lichtblick 1.31 (file and live WebSocket) | 3D, Plot, State Transitions and Log panels render the QNX recording |
+| Mission Control dashboard (`http://127.0.0.1:8080`) | Chromium | Shows `SAFE_CONTAINED` and the mode timeline; *Export Report* downloads `qnx_flightrec_report.md` |
 
-### Native QNX OS 8.0 run (`./scripts/deploy_and_demo_qnx.sh`, Dec 10 2026)
+### Native QNX OS 8.0 run (`./scripts/verify_qnx_phase2.sh`, Dec 10 2026)
+
+Excerpts from one run of the Phase-2 sweep against QNX OS 8.0 x86_64 in QEMU/KVM (LZ4 + Zstd build):
 
 ```text
 $ uname -a
@@ -147,24 +163,63 @@ QNX noname 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
 $ /tmp/qnx_mcap/mcap_qnx_tests
 OS          : QNX Neutrino RTOS (8.0)
 CPUs        : 4
+Cycles/sec  : 3687091103
 Arch        : x86_64
+LZ4         : enabled
+Zstd        : enabled
 [PASS] CRC32 IEEE & SIMD/HW Equivalence
 [PASS] Roundtrip (Uncompressed + Metadata + Attachment + CRC)
+[PASS] Roundtrip (LZ4 Compressed Chunks)
+[PASS] Roundtrip (Zstd Compressed Chunks)
 [PASS] Crash-Truncated File Linear Recovery
-  [BENCH] Wrote 20000 x 256B msgs in 121.194 ms (165024 msg/s, 40.2892 MB/s)
-[PASS] MCAP Write Throughput Benchmark
-Summary: 4 passed, 0 failed.
+  [BENCH:none] 20000 x 277B msgs in 69.3743 ms (288291 msg/s, 76.1573 MB/s, file=6332 KiB, ratio=0.854408x)
+[PASS] MCAP Write Throughput Benchmark (None)
+  [BENCH:lz4] 20000 x 277B msgs in 6.16336 ms (3244983 msg/s, 857.22 MB/s, file=667 KiB, ratio=8.10999x)
+[PASS] MCAP Write Throughput & Ratio Benchmark (LZ4)
+  [BENCH:zstd] 20000 x 277B msgs in 11.0025 ms (1817771 msg/s, 480.197 MB/s, file=446 KiB, ratio=12.1114x)
+[PASS] MCAP Write Throughput & Ratio Benchmark (Zstd)
+Summary: 8 passed, 0 failed.
 
-$ cat /dev/flightrec
-{"device":"/dev/flightrec","os":"QNX 8.0","messages_ingested":540,"messages_written":540,"bytes_written":205984,"ring_drops":0,"active_clients":0,"crashed_clients":1,"fault_events":3,"snapshots_sealed":3, ...}
+$ flightrec_ctl status            # after the ai_planner crash sequence, --compression lz4
+Messages ingested : 674
+Messages written  : 674
+Bytes written     : 76996
+Ring drops        : 0
+IPC latency (us)  : p50=8.41 | p99=461.26 | max=1148.10
+Crashed clients   : 1
+Fault events      : 3
+Snapshots sealed  : 3
 
-[flightrec] QNX 8.0 Resource Manager active at /dev/flightrec (SCHED_FIFO prio=20, watchdog_pulse=100ms, cycles_per_sec=3686619567)
-[flightrec] Sealed crash-safe MCAP snapshot (145 records, 70971 bytes): /tmp/qnx_recordings/incident_001_fault_veh_ctrl.mcap
-[flightrec] CRASH DETECTED: Unexpected kernel disconnect from 'ai_planner' (pid=765976) without graceful unregister (crash/kill -9)
-[flightrec] Sealed crash-safe MCAP snapshot (276 records, 128663 bytes): /tmp/qnx_recordings/incident_002_crash_ai_planner.mcap
-[flightrec] Sealed crash-safe MCAP snapshot (303 records, 142293 bytes): /tmp/qnx_recordings/incident_003_fault_veh_ctrl.mcap
+[flightrec] QNX 8.0 Resource Manager active at /dev/flightrec (SCHED_FIFO prio=20, watchdog_pulse=100ms, cycles_per_sec=3687091103)
+[flightrec] CRASH DETECTED: Unexpected kernel disconnect from 'ai_planner' (pid=749592) without graceful unregister (crash/kill -9)
+[flightrec] Sealed crash-safe MCAP snapshot (370 records, 49674 bytes): /tmp/qnx_recordings/incident_001_fault_veh_ctrl.mcap
+[flightrec] Sealed crash-safe MCAP snapshot (499 records, 67922 bytes): /tmp/qnx_recordings/incident_002_crash_ai_planner.mcap
+[flightrec] Sealed crash-safe MCAP snapshot (528 records, 70889 bytes): /tmp/qnx_recordings/incident_003_fault_veh_ctrl.mcap
 [flightrec] Clean shutdown complete; live MCAP sealed.
+
+$ qnx_mcap_info --verify-crc /tmp/qnx_recordings/flightrec_live_1796917613.mcap
+Library     : qnx-mcap/1.0 (QNX OS 8.0)
+Duration    : 6.891 s
+Messages    : 674
+Chunks      : 11
+Channels    : 8 | Schemas: 7 | Metadata: 1 | Attachments: 0
+    5 | /tf                       | foxglove.FrameTransform   | json     | 134
+    7 | /scene/ego                | foxglove.SceneUpdate      | json     | 134
+    2 | /flightrec/logs           | foxglove.Log              | json     | 8
+    1 | /flightrec/faults         | qnx.FaultEvent            | json     | 3
+CRC32 Verification: 11 chunks CRC-verified, 674 messages decoded, 0 errors -> PASS
+
+$ on -ad ./buggy_sensor_asan      # codelab step 2, linked with -lasan -lubsan
+==1126421==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x00000ae00b94 ...
+WRITE of size 21 at 0x00000ae00b94 thread T0
+0x00000ae00b94 is located 0 bytes to the right of 20-byte region [0x00000ae00b80,0x00000ae00b94)
+$ on -ad ./buggy_sensor_asan --ubsan
+buggy_sensor.cpp:23:35: runtime error: signed integer overflow: 2147483637 + 50 cannot be represented in type 'int'
 ```
+
+The AI post-mortem of that recording reports `SAFE_CONTAINED`: `ENVELOPE_BREACH` at +1.583 s (103 clamped frames), `KERNEL_DISCONNECT` at +3.046 s (`ai_planner` exit 139), `HEARTBEAT_TIMEOUT` at +3.373 s, and a safe stop 2.146 s after the fallback, with lz4 chunks at 10.15× and 0 CRC errors.
+
+Throughput in QEMU varies from run to run; the compression ratios do not. A second full sweep the same day (exit 0) measured LZ4 1,959,015 msg/s at 8.11×, Zstd 1,038,711 msg/s at 12.11×, uncompressed 112,364 msg/s, and IPC ingest p50 9.28 µs / p99 635.17 µs.
 
 ---
 

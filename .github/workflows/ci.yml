@@ -1,0 +1,62 @@
+name: CI — qnx-mcap Port, FlightRec & Host Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify-port-and-stack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools & compression libraries (LZ4 + Zstd)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake liblz4-dev libzstd-dev lz4 zstd python3-lz4 python3-zstandard
+
+      - name: Fetch pinned upstream foxglove/mcap & verify QNX 8.0 patch
+        run: ./scripts/fetch_mcap.sh
+
+      - name: Build all C++ targets with LZ4 & Zstd compression enabled
+        run: |
+          cmake -S . -B build-ci \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DMCAP_UPSTREAM_DIR="${PWD}/third_party/mcap" \
+            -DMCAP_ENABLE_LZ4=ON \
+            -DMCAP_ENABLE_ZSTD=ON
+          cmake --build build-ci -j"$(nproc)"
+
+      - name: Run mcap_qnx_tests (None, LZ4, Zstd, CRC32, Recovery & Benchmarks)
+        run: ./build-ci/mcap_qnx_tests
+
+      - name: Run multi-process LZ4 crash-isolation demo & native qnx_mcap_info CRC verify
+        run: |
+          mkdir -p /tmp/ci_flightrec
+          ./build-ci/flightrec_daemon --out-dir /tmp/ci_flightrec --compression lz4 --posttrigger-ms 2200 --live-port 0 > /tmp/ci_flightrec/daemon.log 2>&1 &
+          DPID=$!
+          sleep 0.4
+          ./build-ci/veh_ctrl --duration-ms 6600 > /tmp/ci_flightrec/veh.log 2>&1 &
+          VPID=$!
+          ./build-ci/perception_sim --duration-ms 6600 > /tmp/ci_flightrec/perc.log 2>&1 &
+          PPID_S=$!
+          ./build-ci/ai_planner --fault-mode sequence --fault-after-ms 1500 --duration-ms 5000 > /tmp/ci_flightrec/ai.log 2>&1 &
+          AIPID=$!
+          wait "$AIPID" || true
+          wait "$VPID" "$PPID_S"
+          ./build-ci/flightrec_ctl status
+          kill -INT "$DPID"
+          wait "$DPID" || true
+          LIVE_MCAP="$(ls -t /tmp/ci_flightrec/flightrec_live_*.mcap | head -n 1)"
+          ./build-ci/qnx_mcap_info --verify-crc "$LIVE_MCAP"
+          FLIGHTREC_TEST_DIR=/tmp/ci_flightrec python3 -m unittest -v host/tests/test_mcap_and_analyzer.py
+          python3 host/ai_postmortem.py "$LIVE_MCAP" --no-llm --json-out /tmp/ci_flightrec/report.json --md-out /tmp/ci_flightrec/report.md
+
+      - name: Verify Codelab ASan & UBSan companion reproducer
+        run: |
+          make -C codelab/qnx8-asan-mcap-flightrec all
+          (codelab/qnx8-asan-mcap-flightrec/buggy_sensor_asan 2>&1 || true) | grep -q "AddressSanitizer"
+          (codelab/qnx8-asan-mcap-flightrec/buggy_sensor_asan --ubsan 2>&1 || true) | grep -qi "runtime error"

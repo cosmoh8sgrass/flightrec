@@ -30,6 +30,7 @@ MCAP_COMP_FLAGS ?= -DMCAP_COMPRESSION_NO_LZ4 -DMCAP_COMPRESSION_NO_ZSTD
 INCLUDES := -I$(MCAP_INC) -I$(FLIGHTREC_INC) -Iflightrec/daemon
 
 BINS := $(BUILD_DIR)/mcap_qnx_tests \
+        $(BUILD_DIR)/qnx_mcap_info \
         $(BUILD_DIR)/flightrec_daemon \
         $(BUILD_DIR)/flightrec_ctl \
         $(BUILD_DIR)/veh_ctrl \
@@ -45,10 +46,13 @@ $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
 
 $(BUILD_DIR)/mcap_qnx_tests: ports/mcap/tests/mcap_qnx_tests.cpp | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) $(MCAP_COMP_FLAGS) -I$(MCAP_INC) $< -o $@
+	$(CXX) $(CXXFLAGS) $(MCAP_COMP_FLAGS) -I$(MCAP_INC) $< -o $@ $(MCAP_COMP_LIBS)
+
+$(BUILD_DIR)/qnx_mcap_info: ports/mcap/tools/qnx_mcap_info.cpp | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(MCAP_COMP_FLAGS) -I$(MCAP_INC) $< -o $@ $(MCAP_COMP_LIBS)
 
 $(BUILD_DIR)/flightrec_daemon: flightrec/daemon/main.cpp flightrec/daemon/mcap_sink.cpp $(TRANSPORT_SRC) | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) $(MCAP_COMP_FLAGS) $(INCLUDES) $^ -o $@ $(LDFLAGS)
+	$(CXX) $(CXXFLAGS) $(MCAP_COMP_FLAGS) $(INCLUDES) $^ -o $@ $(LDFLAGS) $(MCAP_COMP_LIBS)
 
 $(BUILD_DIR)/flightrec_ctl: flightrec/ctl/flightrec_ctl.cpp | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@ $(LDFLAGS)

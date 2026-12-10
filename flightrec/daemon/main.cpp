@@ -21,7 +21,8 @@ void print_usage(const char* prog) {
             << "  --device <path>         Device/socket path (default: /dev/flightrec on QNX, /tmp/flightrec.sock on Linux)\n"
             << "  --compression <mode>    none | lz4 | zstd (default: none)\n"
             << "  --live-port <port>      TCP port for Foxglove live mirror, 0 to disable (default: 9876)\n"
-            << "  --pretrigger <slots>    Pre-fault rolling history slots (default: 800)\n"
+            << "  --pretrigger <slots>    Pre-fault rolling history slots (default: 1200)\n"
+            << "  --posttrigger-ms <ms>   Post-fault capture delay before sealing incident .mcap (default: 0)\n"
             << "  --ipc-prio <prio>       QNX SCHED_FIFO priority for IPC receiver (default: 20)\n"
             << "  --writer-prio <prio>    QNX SCHED_FIFO priority for MCAP writer (default: 10)\n";
 }
@@ -45,6 +46,11 @@ int main(int argc, char** argv) {
       cfg.live_tcp_port = static_cast<uint16_t>(std::atoi(argv[++i]));
     } else if (arg == "--pretrigger" && i + 1 < argc) {
       cfg.pretrigger_slots = static_cast<size_t>(std::atoi(argv[++i]));
+    } else if (arg == "--posttrigger-ms" && i + 1 < argc) {
+      int v = std::atoi(argv[++i]);
+      if (v < 0) v = 0;
+      if (v > 60000) v = 60000;
+      cfg.posttrigger_ms = static_cast<uint32_t>(v);
     } else if (arg == "--ipc-prio" && i + 1 < argc) {
       ipc_rt_priority = std::atoi(argv[++i]);
     } else if (arg == "--writer-prio" && i + 1 < argc) {

@@ -227,9 +227,9 @@ class McapSink::Impl {
     }
     stop_live_tcp_server();
 
-    // Flush any remaining queued records and pending async snapshots before closing live MCAP
+    // Flush any remaining queued records and ALL pending async snapshots (even delayed ones)
     drain_once();
-    process_pending_snapshots();
+    process_pending_snapshots(true);
     {
       std::lock_guard<std::mutex> lock(writer_mu_);
       writer_.close();
@@ -317,26 +317,47 @@ class McapSink::Impl {
     return ok;
   }
 
+  void record_ipc_latency_ns(uint64_t duration_ns) {
+    std::lock_guard<std::mutex> lock(lat_mu_);
+    lat_samples_[lat_idx_] = duration_ns;
+    lat_idx_ = (lat_idx_ + 1) % kLatWindow;
+    if (lat_count_ < kLatWindow) ++lat_count_;
+    if (duration_ns > lat_max_ns_) lat_max_ns_ = duration_ns;
+  }
+
   void increment_fault_count() {
     fault_events_.fetch_add(1, std::memory_order_relaxed);
   }
 
   void request_async_snapshot(const std::string& reason) {
+    const uint64_t now_ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+    const uint64_t due_ms = now_ms + cfg_.posttrigger_ms;
     {
       std::lock_guard<std::mutex> lock(snap_req_mu_);
-      pending_snapshots_.push_back(reason);
+      pending_snapshots_.push_back(PendingSnapshot{reason, due_ms});
     }
     cv_.notify_one();
   }
 
-  void process_pending_snapshots() {
+  void process_pending_snapshots(bool force_all = false) {
+    const uint64_t now_ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
     while (true) {
       std::string reason;
       {
         std::lock_guard<std::mutex> lock(snap_req_mu_);
-        if (pending_snapshots_.empty()) break;
-        reason = std::move(pending_snapshots_.front());
-        pending_snapshots_.pop_front();
+        auto it = pending_snapshots_.begin();
+        while (it != pending_snapshots_.end() && !force_all && it->due_ms > now_ms) {
+          ++it;
+        }
+        if (it == pending_snapshots_.end()) break;
+        reason = std::move(it->reason);
+        pending_snapshots_.erase(it);
       }
       (void)seal_snapshot(reason);
     }
@@ -441,6 +462,16 @@ class McapSink::Impl {
     out.snapshots_sealed = snapshots_sealed_.load(std::memory_order_relaxed);
     out.qnx_cycles_per_sec = cycles_per_sec_;
     {
+      std::lock_guard<std::mutex> lock(lat_mu_);
+      out.ipc_ingest_max_ns = lat_max_ns_;
+      if (lat_count_ > 0) {
+        std::vector<uint64_t> tmp(lat_samples_, lat_samples_ + lat_count_);
+        std::sort(tmp.begin(), tmp.end());
+        out.ipc_ingest_p50_ns = tmp[tmp.size() / 2];
+        out.ipc_ingest_p99_ns = tmp[(tmp.size() * 99) / 100];
+      }
+    }
+    {
       std::lock_guard<std::mutex> lock(path_mu_);
       std::strncpy(out.active_mcap_path, active_path_.c_str(),
                    sizeof(out.active_mcap_path) - 1);
@@ -461,6 +492,7 @@ class McapSink::Impl {
 #else
         << "\"os\":\"Linux-host\","
 #endif
+        << "\"compression\":\"" << json_escape(cfg_.compression) << "\","
         << "\"messages_ingested\":" << s.messages_ingested << ","
         << "\"messages_written\":" << s.messages_written << ","
         << "\"bytes_written\":" << s.bytes_written << ","
@@ -469,6 +501,9 @@ class McapSink::Impl {
         << "\"crashed_clients\":" << crashed_clients << ","
         << "\"fault_events\":" << s.fault_events << ","
         << "\"snapshots_sealed\":" << s.snapshots_sealed << ","
+        << "\"ipc_ingest_p50_ns\":" << s.ipc_ingest_p50_ns << ","
+        << "\"ipc_ingest_p99_ns\":" << s.ipc_ingest_p99_ns << ","
+        << "\"ipc_ingest_max_ns\":" << s.ipc_ingest_max_ns << ","
         << "\"active_mcap_path\":\"" << json_escape(s.active_mcap_path) << "\","
         << "\"last_snapshot_path\":\"" << json_escape(s.last_snapshot_path) << "\""
         << "}\n";
@@ -688,8 +723,19 @@ class McapSink::Impl {
   DurableFileWriter durable_writer_;
   mcap::McapWriter writer_;
 
+  struct PendingSnapshot {
+    std::string reason;
+    uint64_t due_ms = 0;
+  };
   std::mutex snap_req_mu_;
-  std::deque<std::string> pending_snapshots_;
+  std::deque<PendingSnapshot> pending_snapshots_;
+
+  static constexpr size_t kLatWindow = 1024;
+  mutable std::mutex lat_mu_;
+  uint64_t lat_samples_[kLatWindow] = {};
+  size_t lat_idx_ = 0;
+  size_t lat_count_ = 0;
+  uint64_t lat_max_ns_ = 0;
 
   mutable std::mutex registry_mu_;
   uint16_t next_schema_id_ = 1;
@@ -759,6 +805,10 @@ bool McapSink::enqueue_message(uint16_t channel_id,
                                uint32_t len) {
   return impl_->enqueue_message(channel_id, sequence, log_time_ns,
                                 publish_time_ns, data, len);
+}
+
+void McapSink::record_ipc_latency_ns(uint64_t duration_ns) {
+  impl_->record_ipc_latency_ns(duration_ns);
 }
 
 void McapSink::emit_fault_event(flightrec_fault_kind_t kind,

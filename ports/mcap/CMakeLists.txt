@@ -126,3 +126,7 @@ if(MCAP_BUILD_TESTS)
     target_link_libraries(mcap_qnx_tests PRIVATE mcap::mcap)
     install(TARGETS mcap_qnx_tests RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endif()
+
+add_executable(qnx_mcap_info "${CMAKE_CURRENT_SOURCE_DIR}/tools/qnx_mcap_info.cpp")
+target_link_libraries(qnx_mcap_info PRIVATE mcap::mcap)
+install(TARGETS qnx_mcap_info RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")

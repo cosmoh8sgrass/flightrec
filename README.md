@@ -1,6 +1,7 @@
 # `qnx-mcap` — Foxglove MCAP Port & Crash-Safe `/dev/flightrec` Black-Box Recorder for QNX OS 8.0
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![CI](https://github.com/cosmoh8sgrass/qnx/actions/workflows/ci.yml/badge.svg)](https://github.com/cosmoh8sgrass/qnx/actions/workflows/ci.yml)
 [![Target](https://img.shields.io/badge/Target-QNX_SDP_8.0_(x86__64_%7C_aarch64le)-00a8e8.svg)](#building-for-qnx-sdp-80)
 [![Upstream](https://img.shields.io/badge/Upstream-foxglove%2Fmcap-6f42c1.svg)](https://github.com/foxglove/mcap)
 
@@ -31,22 +32,25 @@ Physical AI systems run untrusted, non-deterministic AI planners alongside deter
 │   ├── CMakeLists.txt, mcap.pc.in# Exports mcap::mcap CMake package & pkg-config (auto LZ4/Zstd)
 │   ├── patches/
 │   │   └── 0001-qnx8-aarch64-crc32.patch  # Upstreamable QNX 8.0 AArch64 CRC32 patch
-│   └── tests/mcap_qnx_tests.cpp  # CRC32, roundtrip, crash-recovery & throughput benchmark
+│   ├── tools/qnx_mcap_info.cpp   # Native QNX 8.0 MCAP inspector & CRC32 verifier CLI
+│   └── tests/mcap_qnx_tests.cpp  # CRC32, None/LZ4/Zstd roundtrip, recovery & ratio benchmark
 ├── flightrec/                    # QNX 8.0 /dev/flightrec Black-Box Flight Recorder
 │   ├── include/flightrec/        # protocol.h (__DIOT/__DIOF devctls), ring_buffer.hpp, client.hpp, Foxglove schemas
-│   ├── daemon/resmgr_qnx.cpp     # Native QNX 8.0 Resource Manager (/dev/flightrec)
-│   ├── daemon/mcap_sink.cpp      # DurableFileWriter (fsync), rolling pre-fault buffer, live TCP mirror
-│   ├── ctl/flightrec_ctl.cpp     # CLI utility (status, seal, fault) via native devctl()
-│   ├── sim/                      # Multi-process demo: veh_ctrl (Simplex), perception_sim, ai_planner (faults)
-│   └── qnx/                      # flightrec.secpol (QNX security policy) & flightrec.build (IFS snippet)
+│   ├── daemon/resmgr_qnx.cpp     # Native QNX 8.0 Resource Manager (/dev/flightrec + ClockCycles() IPC latency)
+│   ├── daemon/mcap_sink.cpp      # DurableFileWriter (fsync), pre/post-trigger black-box window, live TCP mirror
+│   ├── ctl/flightrec_ctl.cpp     # CLI utility (`status`, `watch`, `seal`, `fault`) via native devctl()
+│   ├── sim/                      # Multi-process demo: veh_ctrl (Simplex + /tf + 3D), perception_sim, ai_planner
+│   └── qnx/                      # flightrec.secpol, secpol_verify.cpp, flightrec.build
 ├── host/                         # Zero-dependency Python 3 host tooling
-│   ├── mcap_reader_pure.py       # Pure-Python MCAP v0 binary reader & CRC32 verifier
-│   ├── foxglove_bridge.py        # Official foxglove.websocket.v1 WebSocket server + dashboard server
-│   ├── ai_postmortem.py          # AI Post-Mortem Incident Analyzer (JSON + Markdown + optional LLM)
-│   ├── dashboard/index.html      # Interactive Mission Control & Post-Mortem Replay UI
-│   └── tests/                    # Automated MCAP integrity, WebSocket & post-mortem unit tests
+│   ├── mcap_reader_pure.py       # Pure-Python MCAP v0 reader & CRC32 verifier (LZ4/Zstd CLI+lib fallback)
+│   ├── foxglove_bridge.py        # Official foxglove.websocket.v1 server + interactive HTTP API
+│   ├── llm_planner.py            # Interactive Gemini/OpenAI/Anthropic -> QNX veh_ctrl UDP planner
+│   ├── ai_postmortem.py          # AI Post-Mortem Incident Analyzer (JSON + Markdown + Gemini/OpenAI/Anthropic)
+│   ├── foxglove_studio_layout.json # Ready-to-import 4-panel Foxglove Studio 3D + Plot + State + Log layout
+│   ├── dashboard/index.html      # Interactive Mission Control, AI Prompt Deck & Post-Mortem Replay UI
+│   └── tests/                    # Automated MCAP integrity, WebSocket, 3D schema & LLM planner tests
 ├── codelab/                      # Official qnx.github.io/codelabs-format tutorial ($3.5k bonus)
-│   └── qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md
+│   └── qnx8-asan-mcap-flightrec/ # Codelab markdown + runnable buggy_sensor.cpp (ASan + UBSan) & Makefile
 ├── scripts/                      # One-command fetch, QNX build, QEMU launch, deploy & local demo
 └── docs/                         # ARCHITECTURE.md, DEVPOST_SUBMISSION.md, UPSTREAM_PR_DRAFT.md
 ```
@@ -111,7 +115,7 @@ python3 host/foxglove_bridge.py \
   --replay recordings/qnx8-run/flightrec_live_*.mcap \
   --report-json recordings/qnx8-run/report.json
 ```
-Open **Foxglove Studio** → *Open Connection* → *Foxglove WebSocket* → `ws://127.0.0.1:8765`, or visit `http://127.0.0.1:8080`.
+Open **Foxglove Studio** → *Layout → Import from file* → [`host/foxglove_studio_layout.json`](host/foxglove_studio_layout.json) → *Open Connection* → *Foxglove WebSocket* → `ws://127.0.0.1:8765`, or visit `http://127.0.0.1:8080` to use the interactive **AI Prompt Deck** and post-mortem replay.
 
 ---
 

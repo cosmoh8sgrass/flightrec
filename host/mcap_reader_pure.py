@@ -10,10 +10,12 @@ Implements the official MCAP specification (https://mcap.dev/spec):
 from __future__ import annotations
 
 import dataclasses
+import shutil
 import struct
+import subprocess
 import zlib
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 MCAP_MAGIC = b"\x89MCAP0\r\n"
 
@@ -92,6 +94,9 @@ class ParsedMcap:
     has_valid_footer: bool
     chunks_verified: int
     crc_errors: int
+    compression_codecs: List[str]
+    compressed_chunk_bytes: int
+    uncompressed_chunk_bytes: int
     schemas: Dict[int, McapSchema]
     channels: Dict[int, McapChannel]
     messages: List[McapMessage]
@@ -128,13 +133,27 @@ def _decompress_chunk(compression: str, raw: bytes, uncompressed_size: int) -> b
     if compression in ("", "none"):
         return raw
     if compression == "lz4":
-        import lz4.frame  # type: ignore
+        try:
+            import lz4.frame  # type: ignore
 
-        return lz4.frame.decompress(raw)
+            return lz4.frame.decompress(raw)
+        except ImportError:
+            lz4_bin = shutil.which("lz4")
+            if lz4_bin:
+                proc = subprocess.run([lz4_bin, "-d", "-c"], input=raw, capture_output=True, check=True)
+                return proc.stdout
+            raise RuntimeError("LZ4 chunk encountered: install `pip install lz4` or system `lz4` CLI")
     if compression == "zstd":
-        import zstandard  # type: ignore
+        try:
+            import zstandard  # type: ignore
 
-        return zstandard.ZstdDecompressor().decompress(raw, max_output_size=uncompressed_size)
+            return zstandard.ZstdDecompressor().decompress(raw, max_output_size=uncompressed_size)
+        except ImportError:
+            zstd_bin = shutil.which("zstd")
+            if zstd_bin:
+                proc = subprocess.run([zstd_bin, "-d", "-c"], input=raw, capture_output=True, check=True)
+                return proc.stdout
+            raise RuntimeError("Zstd chunk encountered: install `pip install zstandard` or system `zstd` CLI")
     raise ValueError(f"Unsupported MCAP chunk compression: {compression!r}")
 
 
@@ -193,6 +212,9 @@ def _parse_records(
             (rec_bytes_len,) = struct.unpack_from("<Q", body, p)
             p += 8
             raw_chunk = body[p : p + rec_bytes_len]
+            state["codecs"].add(comp_name or "none")
+            state["comp_bytes"] += len(raw_chunk)
+            state["uncomp_bytes"] += uncomp_size
             uncomp = _decompress_chunk(comp_name, raw_chunk, uncomp_size)
             if uncomp_crc != 0:
                 calc_crc = zlib.crc32(uncomp) & 0xFFFFFFFF
@@ -249,6 +271,9 @@ def read_mcap_file(path: str | Path) -> ParsedMcap:
         "header": None,
         "chunks_verified": 0,
         "crc_errors": 0,
+        "codecs": set(),
+        "comp_bytes": 0,
+        "uncomp_bytes": 0,
         "statistics": None,
         "has_footer_record": False,
     }
@@ -262,6 +287,9 @@ def read_mcap_file(path: str | Path) -> ParsedMcap:
         has_valid_footer=bool(has_trailing_magic and state["has_footer_record"]),
         chunks_verified=state["chunks_verified"],
         crc_errors=state["crc_errors"],
+        compression_codecs=sorted(state["codecs"]) or ["none"],
+        compressed_chunk_bytes=state["comp_bytes"],
+        uncompressed_chunk_bytes=state["uncomp_bytes"],
         schemas=schemas,
         channels=channels,
         messages=messages,

@@ -31,6 +31,7 @@ echo "=== 1/4 Deploying QNX 8.0 binaries to ${QNX_USER}@${QNX_HOST_IP}:${QNX_SSH
 ssh "${SSH_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}" "mkdir -p /tmp/qnx_mcap /tmp/qnx_recordings"
 scp "${SCP_OPTS[@]}" \
   "${BUILD_DIR}/mcap_qnx_tests" \
+  "${BUILD_DIR}/qnx_mcap_info" \
   "${BUILD_DIR}/flightrec_daemon" \
   "${BUILD_DIR}/flightrec_ctl" \
   "${BUILD_DIR}/veh_ctrl" \
@@ -65,6 +66,8 @@ kill -INT \$DPID
 wait \$DPID || true
 cat /tmp/qnx_recordings/daemon.log
 ls -lh /tmp/qnx_recordings/*.mcap
+LIVE_QNX_MCAP=\$(ls -t /tmp/qnx_recordings/flightrec_live_*.mcap | head -n 1)
+/tmp/qnx_mcap/qnx_mcap_info --verify-crc \"\$LIVE_QNX_MCAP\"
 "
 
 echo "=== 4/4 Pulling QNX-generated .mcap files & running AI Post-Mortem ==="

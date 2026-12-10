@@ -99,6 +99,7 @@
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <span id="verdictPill" class="pill">Loading report…</span>
       <label class="btn">Load report.json<input id="fileInput" type="file" accept=".json" style="display:none" /></label>
+      <button id="exportMdBtn">Export Report (.md)</button>
       <button id="wsBtn">Connect Live WS (8765)</button>
     </div>
   </header>
@@ -128,6 +129,7 @@
     <div class="card span-7">
       <h2>Untrusted AI Command vs. QNX Enforced Vehicle Speed (m/s)</h2>
       <canvas id="speedChart" width="760" height="270"></canvas>
+      <div id="modeStrip" style="display:flex;height:8px;border-radius:4px;overflow:hidden;margin-top:8px;background:#0d1421;"></div>
       <div class="controls">
         <button id="playBtn">Play Replay</button>
         <input id="scrub" type="range" min="0" max="0" value="0" />
@@ -184,6 +186,7 @@
 <script>
 let series = [];
 let faultList = [];
+let lastReport = null;
 let playIdx = 0;
 let playing = false;
 let timer = null;
@@ -316,23 +319,35 @@ function renderAll(idx) {
 }
 
 function applyReport(r) {
+  lastReport = r;
   series = r.telemetry_series || [];
   faultList = r.faults || [];
   const pill = document.getElementById('verdictPill');
   pill.textContent = `VERDICT: ${r.verdict}`;
   pill.className = 'pill ' + (r.verdict === 'SAFE_CONTAINED' || r.verdict === 'NOMINAL' ? 'safe' : 'danger');
 
+  const codecs = (r.integrity.compression_codecs || ['none']).join(',');
+  const ratio = r.integrity.compression_ratio ? ` (${r.integrity.compression_ratio}x)` : '';
   document.getElementById('kpiIntegrity').textContent =
     r.integrity.has_valid_footer && r.integrity.crc_errors === 0 ? 'VERIFIED' : 'CHECK';
   document.getElementById('kpiIntegritySub').textContent =
-    `${r.integrity.messages_count} msgs · ${r.integrity.chunks_verified} CRC chunks · 0 errors`;
+    `${r.integrity.messages_count} msgs · ${r.integrity.chunks_verified} CRC chunks · ${codecs}${ratio}`;
   document.getElementById('kpiAiPeak').textContent = `${r.metrics.peak_ai_cmd_speed_mps} m/s`;
   document.getElementById('kpiSafePeak').textContent = `${r.metrics.peak_enforced_speed_mps} m/s`;
   document.getElementById('kpiClamped').textContent = `Clamped frames: ${r.metrics.clamped_frames}`;
   document.getElementById('kpiStop').textContent =
     r.metrics.time_to_safe_stop_s != null ? `${r.metrics.time_to_safe_stop_s}s` : 'Active';
-  document.getElementById('kpiFinal').textContent = `Final speed: ${r.metrics.final_speed_mps} m/s`;
+  document.getElementById('kpiFinal').textContent =
+    `Final: ${r.metrics.final_speed_mps} m/s · p95 lat: ${r.metrics.p95_nominal_latency_ms ?? 0} ms`;
   document.getElementById('execSummary').textContent = r.executive_summary;
+
+  // Render Safety Mode color strip
+  const strip = document.getElementById('modeStrip');
+  if (strip && series.length) {
+    strip.innerHTML = series.map(p =>
+      `<div style="flex:1;background:${modeColor(p.mode)}" title="t=${p.t}s ${p.mode}"></div>`
+    ).join('');
+  }
 
   document.getElementById('faultRows').innerHTML = faultList.length
     ? faultList.map(f => `<tr><td>+${(f._rel_s||0).toFixed(3)}</td><td><code>${f.fault_kind}</code></td><td>${f.source}</td><td>${f.reason}</td></tr>`).join('')
@@ -367,6 +382,32 @@ document.getElementById('fileInput').addEventListener('change', async e => {
   const f = e.target.files[0];
   if (!f) return;
   applyReport(JSON.parse(await f.text()));
+});
+
+document.getElementById('exportMdBtn').addEventListener('click', () => {
+  if (!lastReport) return;
+  const r = lastReport;
+  const md = [
+    '# QNX FlightRec Post-Mortem Incident Report',
+    '',
+    `- **Verdict:** \`${r.verdict}\``,
+    `- **Library:** \`${r.library}\``,
+    `- **Messages:** ${r.integrity.messages_count} · **CRC Errors:** ${r.integrity.crc_errors}`,
+    `- **Peak AI Cmd:** ${r.metrics.peak_ai_cmd_speed_mps} m/s · **Peak QNX Speed:** ${r.metrics.peak_enforced_speed_mps} m/s · **Final Speed:** ${r.metrics.final_speed_mps} m/s`,
+    '',
+    '## Executive Summary',
+    '',
+    r.executive_summary,
+    '',
+    '## Root Causes',
+    '',
+    ...(r.root_causes || []).map(x => `- ${x}`),
+  ].join('\n');
+  const blob = new Blob([md], { type: 'text/markdown' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'qnx_flightrec_report.md';
+  a.click();
 });
 
 // Live Foxglove WebSocket (`foxglove.websocket.v1`) listener mode

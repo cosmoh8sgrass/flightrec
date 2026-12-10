@@ -1,0 +1,109 @@
+{
+  "configById": {
+    "3D!qnx_ego": {
+      "cameraState": {
+        "perspective": true,
+        "distance": 38,
+        "phi": 58,
+        "thetaOffset": -75,
+        "targetOffset": [0, 0, 0],
+        "target": [0, 0, 0],
+        "targetOrientation": [0, 0, 0, 1],
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "followTf": "base_link",
+      "scene": {
+        "enableStats": false,
+        "backgroundColor": "#0b0f17"
+      },
+      "transforms": {
+        "frame:map": { "visible": true },
+        "frame:base_link": { "visible": true }
+      },
+      "topics": {
+        "/scene/ego": { "visible": true },
+        "/scene/obstacles": { "visible": true },
+        "/vehicle/pose": { "visible": true }
+      },
+      "layers": {
+        "grid": {
+          "visible": true,
+          "drawBehind": false,
+          "frameLocked": true,
+          "label": "Grid",
+          "instanceId": "grid",
+          "layerId": "foxglove.Grid",
+          "size": 120,
+          "divisions": 60,
+          "lineWidth": 1,
+          "color": "#233047",
+          "position": [40, 0, 0],
+          "rotation": [0, 0, 0]
+        }
+      },
+      "publish": { "type": "point", "poseTopic": "/move_base_simple/goal", "pointTopic": "/clicked_point" }
+    },
+    "Plot!qnx_speed": {
+      "title": "Untrusted AI Speed Command vs QNX 8.0 Enforced Speed (m/s)",
+      "paths": [
+        {
+          "value": "/vehicle/telemetry.ai_cmd_speed_mps",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "AI Command (untrusted)",
+          "color": "#f5b42e"
+        },
+        {
+          "value": "/vehicle/telemetry.speed_mps",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "QNX Enforced Speed (14 m/s cap)",
+          "color": "#1ee38b"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "yAxisMin": 0,
+      "yAxisMax": 48
+    },
+    "StateTransitions!qnx_mode": {
+      "title": "QNX Safety Controller State Machine",
+      "paths": [
+        {
+          "value": "/vehicle/telemetry.safety_mode",
+          "timestampMethod": "receiveTime",
+          "label": "Safety Mode"
+        }
+      ]
+    },
+    "Log!qnx_logs": {
+      "searchTerms": [],
+      "minLogLevel": 1,
+      "topicToRender": "/flightrec/logs"
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": { "speed": 1.0 },
+  "layout": {
+    "first": "3D!qnx_ego",
+    "second": {
+      "first": "Plot!qnx_speed",
+      "second": {
+        "first": "StateTransitions!qnx_mode",
+        "second": "Log!qnx_logs",
+        "direction": "column",
+        "splitPercentage": 38
+      },
+      "direction": "column",
+      "splitPercentage": 48
+    },
+    "direction": "row",
+    "splitPercentage": 54
+  }
+}

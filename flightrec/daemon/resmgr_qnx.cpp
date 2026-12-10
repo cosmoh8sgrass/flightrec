@@ -125,7 +125,10 @@ int flightrec_read(resmgr_context_t* ctp, io_read_t* msg, RESMGR_OCB_T* ocb) {
 }
 
 // Fast-path telemetry message ingestion via write() / MsgSend().
+// Measures pure in-handler IPC ingestion latency via QNX hardware ClockCycles()
+// to prove disk/MCAP writer activity never stalls real-time publishers.
 int flightrec_write(resmgr_context_t* ctp, io_write_t* msg, RESMGR_OCB_T* ocb) {
+  const uint64_t cyc_start = ClockCycles();
   int status = iofunc_write_verify(ctp, msg, &ocb->hdr, nullptr);
   if (status != EOK) return status;
   if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE) return ENOSYS;
@@ -153,6 +156,13 @@ int flightrec_write(resmgr_context_t* ctp, io_write_t* msg, RESMGR_OCB_T* ocb) {
   const uint64_t rx_ns = qnx_realtime_ns();
   if (g_engine != nullptr) {
     g_engine->ingest_message(ocb->client_id, hdr, frame_buf + sizeof(hdr), rx_ns);
+    const uint64_t cyc_delta = ClockCycles() - cyc_start;
+    const uint64_t cps = SYSPAGE_ENTRY(qtime)->cycles_per_sec;
+    const uint64_t dur_ns =
+        (cps > 0) ? static_cast<uint64_t>((static_cast<double>(cyc_delta) * 1e9) /
+                                          static_cast<double>(cps))
+                  : 0;
+    g_engine->record_ipc_latency_ns(dur_ns > 0 ? dur_ns : 1);
   }
 
   _IO_SET_WRITE_NBYTES(ctp, nbytes);

@@ -1,19 +1,46 @@
-// CLI control utility for /dev/flightrec (uses native QNX devctl() on QNX 8.0).
+// CLI control & live monitor utility for /dev/flightrec (native QNX devctl() on QNX 8.0).
 
+#include <chrono>
+#include <csignal>
 #include <cstdlib>
+#include <iomanip>
 #include <iostream>
 #include <string>
+#include <thread>
 
 #include "flightrec/client.hpp"
 
 namespace {
 
+volatile sig_atomic_t g_stop = 0;
+void on_sig(int) { g_stop = 1; }
+
 void print_usage(const char* prog) {
   std::cout << "Usage: " << prog << " [--device <path>] <command> [args]\n"
             << "Commands:\n"
             << "  status                      Query live /dev/flightrec counters via DCMD_FLIGHTREC_GET_STATS\n"
+            << "  watch [interval_ms]         Live terminal monitor (default 250 ms refresh; Ctrl+C to exit)\n"
             << "  seal [reason]               Seal a crash-safe pre-fault .mcap snapshot via DCMD_FLIGHTREC_SEAL_SNAPSHOT\n"
             << "  fault <source> <reason>     Inject a structured fault marker & seal snapshot via DCMD_FLIGHTREC_INJECT_FAULT\n";
+}
+
+void print_stats(const flightrec_stats_t& s) {
+  std::cout << std::fixed << std::setprecision(2)
+            << "=== /dev/flightrec Status ===\n"
+            << "Messages ingested : " << s.messages_ingested << "\n"
+            << "Messages written  : " << s.messages_written << "\n"
+            << "Bytes written     : " << s.bytes_written << "\n"
+            << "Ring drops        : " << s.ring_drops << "\n"
+            << "IPC latency (us)  : p50=" << (static_cast<double>(s.ipc_ingest_p50_ns) / 1000.0)
+            << " | p99=" << (static_cast<double>(s.ipc_ingest_p99_ns) / 1000.0)
+            << " | max=" << (static_cast<double>(s.ipc_ingest_max_ns) / 1000.0) << "\n"
+            << "Active clients    : " << s.active_clients << "\n"
+            << "Crashed clients   : " << s.crashed_clients << "\n"
+            << "Fault events      : " << s.fault_events << "\n"
+            << "Snapshots sealed  : " << s.snapshots_sealed << "\n"
+            << "Clock cycles/sec  : " << s.qnx_cycles_per_sec << "\n"
+            << "Active MCAP       : " << s.active_mcap_path << "\n"
+            << "Last snapshot     : " << s.last_snapshot_path << "\n";
 }
 
 }  // namespace
@@ -43,18 +70,45 @@ int main(int argc, char** argv) {
       std::cerr << "[flightrec-ctl] DCMD_FLIGHTREC_GET_STATS failed\n";
       return EXIT_FAILURE;
     }
-    std::cout << "=== /dev/flightrec Status ===\n"
-              << "Messages ingested : " << s.messages_ingested << "\n"
-              << "Messages written  : " << s.messages_written << "\n"
-              << "Bytes written     : " << s.bytes_written << "\n"
-              << "Ring drops        : " << s.ring_drops << "\n"
-              << "Active clients    : " << s.active_clients << "\n"
-              << "Crashed clients   : " << s.crashed_clients << "\n"
-              << "Fault events      : " << s.fault_events << "\n"
-              << "Snapshots sealed  : " << s.snapshots_sealed << "\n"
-              << "Clock cycles/sec  : " << s.qnx_cycles_per_sec << "\n"
-              << "Active MCAP       : " << s.active_mcap_path << "\n"
-              << "Last snapshot     : " << s.last_snapshot_path << "\n";
+    print_stats(s);
+    return EXIT_SUCCESS;
+  }
+
+  if (cmd == "watch") {
+    int interval_ms = (idx < argc) ? std::atoi(argv[idx]) : 250;
+    if (interval_ms < 50) interval_ms = 50;
+    std::signal(SIGINT, on_sig);
+    std::signal(SIGTERM, on_sig);
+
+    flightrec_stats_t seed {};
+    if (!client.get_stats(seed)) {
+      std::cerr << "[flightrec-ctl] DCMD_FLIGHTREC_GET_STATS failed\n";
+      return EXIT_FAILURE;
+    }
+    uint64_t prev_msgs = seed.messages_ingested;
+    auto prev_t = std::chrono::steady_clock::now();
+
+    while (!g_stop) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(interval_ms));
+      if (g_stop) break;
+      flightrec_stats_t s {};
+      if (!client.get_stats(s)) {
+        std::cerr << "[flightrec-ctl] Lost connection to /dev/flightrec\n";
+        return EXIT_FAILURE;
+      }
+      auto now_t = std::chrono::steady_clock::now();
+      double dt_s = std::chrono::duration<double>(now_t - prev_t).count();
+      double rate = (dt_s > 0.0 && s.messages_ingested >= prev_msgs)
+                        ? static_cast<double>(s.messages_ingested - prev_msgs) / dt_s
+                        : 0.0;
+      prev_msgs = s.messages_ingested;
+      prev_t = now_t;
+      std::cout << "\033[2J\033[H";
+      print_stats(s);
+      std::cout << std::fixed << std::setprecision(1)
+                << "Ingest rate       : " << rate << " msg/s\n";
+      std::cout.flush();
+    }
     return EXIT_SUCCESS;
   }
 

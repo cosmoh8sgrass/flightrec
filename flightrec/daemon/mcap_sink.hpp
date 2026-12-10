@@ -34,7 +34,8 @@ struct SinkConfig {
   std::string compression = "none";  // "none", "lz4", or "zstd"
   uint16_t live_tcp_port = 9876;     // 0 = disabled
   size_t ring_capacity = 1024;
-  size_t pretrigger_slots = 800;
+  size_t pretrigger_slots = 1200;
+  uint32_t posttrigger_ms = 0;       // Optional post-fault capture delay before sealing (e.g. 2200ms)
   int writer_rt_priority = 10;       // Lower than IPC handler thread on QNX
 };
 
@@ -63,6 +64,9 @@ class McapSink {
                        const void* data,
                        uint32_t len);
 
+  // Record a single hot-path IPC write duration sample (nanoseconds).
+  void record_ipc_latency_ns(uint64_t duration_ns);
+
   // Helper to emit structured fault & Foxglove log records directly from daemon.
   void emit_fault_event(flightrec_fault_kind_t kind,
                         uint32_t severity,
@@ -81,6 +85,8 @@ class McapSink {
 
   // Non-blocking async snapshot request executed on the lower-priority MCAP
   // writer thread so high-priority IPC / crash handlers never block on fsync().
+  // When posttrigger_ms > 0, waits to capture post-fault recovery (e.g. safe stop)
+  // before sealing the single self-contained incident .mcap.
   void request_async_snapshot(const std::string& reason);
 
   void fill_stats(flightrec_stats_t& out) const;

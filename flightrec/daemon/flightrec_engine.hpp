@@ -170,6 +170,10 @@ class FlightRecEngine {
                                  hdr.publish_time_ns, payload, hdr.payload_len);
   }
 
+  void record_ipc_latency_ns(uint64_t duration_ns) {
+    sink_.record_ipc_latency_ns(duration_ns);
+  }
+
   void inject_fault(const flightrec_fault_req_t& req) {
     std::string src(req.source, strnlen(req.source, sizeof(req.source)));
     std::string reason(req.reason, strnlen(req.reason, sizeof(req.reason)));

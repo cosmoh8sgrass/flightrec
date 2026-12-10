@@ -88,6 +88,9 @@ typedef struct {
     uint64_t fault_events;
     uint64_t snapshots_sealed;
     uint64_t qnx_cycles_per_sec;
+    uint64_t ipc_ingest_p50_ns;
+    uint64_t ipc_ingest_p99_ns;
+    uint64_t ipc_ingest_max_ns;
     char     active_mcap_path[FLIGHTREC_MAX_PATH_LEN];
     char     last_snapshot_path[FLIGHTREC_MAX_PATH_LEN];
 } flightrec_stats_t;

@@ -288,6 +288,12 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
         for t in telemetry
     ]
 
+    comp_ratio = (
+        round(parsed.uncompressed_chunk_bytes / parsed.compressed_chunk_bytes, 2)
+        if parsed.compressed_chunk_bytes > 0
+        else 1.0
+    )
+
     return {
         "mcap_file": parsed.path,
         "file_size_bytes": parsed.file_size,
@@ -297,6 +303,8 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
             "has_valid_footer": parsed.has_valid_footer,
             "chunks_verified": parsed.chunks_verified,
             "crc_errors": parsed.crc_errors,
+            "compression_codecs": parsed.compression_codecs,
+            "compression_ratio": comp_ratio,
             "schemas_count": len(parsed.schemas),
             "channels_count": len(parsed.channels),
             "messages_count": len(parsed.messages),
@@ -335,6 +343,7 @@ def render_markdown_report(report: Dict[str, Any]) -> str:
         f"- **Recorder Library:** `{report['library']}` (profile `{report['profile']}`)",
         f"- **MCAP Integrity:** Footer={'VALID' if integ['has_valid_footer'] else 'MISSING'} · "
         f"Chunks CRC-Verified={integ['chunks_verified']} · CRC Errors={integ['crc_errors']} · "
+        f"Codecs={','.join(integ.get('compression_codecs', ['none']))} ({integ.get('compression_ratio', 1.0)}x) · "
         f"Messages={integ['messages_count']}",
         f"- **Analyzer Engine:** `{report['analysis_engine']}`",
         "",

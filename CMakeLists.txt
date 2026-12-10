@@ -5,6 +5,10 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Put every executable (including ports/mcap's mcap_qnx_tests) at the top of the
+# build dir, where scripts/deploy_and_demo_qnx.sh expects all six binaries.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
 # Include our foxglove/mcap QNX 8.0 port (provides mcap::mcap + mcap_qnx_tests)
 add_subdirectory(ports/mcap)
 

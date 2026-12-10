@@ -167,7 +167,8 @@ int reply_devctl_struct(resmgr_context_t* ctp,
   msg->o.ret_val = EOK;
   msg->o.nbytes = sizeof(T);
   SETIOV(&ctp->iov[0], &msg->o, sizeof(msg->o));
-  SETIOV(&ctp->iov[1], &out_data, sizeof(T));
+  // Thread-local caller buffers keep out_data alive until the framework replies.
+  SETIOV(&ctp->iov[1], const_cast<T*>(&out_data), sizeof(T));
   return _RESMGR_NPARTS(2);
 }
 

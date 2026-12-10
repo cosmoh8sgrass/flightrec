@@ -105,14 +105,14 @@ typedef struct {
 /* QNX native devctl() command codes (shared numeric space on Linux POSIX transport) */
 #if defined(__QNX__) || defined(__QNXNTO__)
 #define FLIGHTREC_DCMD_BASE 0x46 /* 'F' */
-#define DCMD_FLIGHTREC_REGISTER_CLIENT   __DIOTF(FLIGHTREC_DCMD_BASE, 1, flightrec_reg_client_t)
-#define DCMD_FLIGHTREC_UNREGISTER_CLIENT __DION(FLIGHTREC_DCMD_BASE,  2)
-#define DCMD_FLIGHTREC_REGISTER_SCHEMA   __DIOTF(FLIGHTREC_DCMD_BASE, 3, flightrec_reg_schema_t)
-#define DCMD_FLIGHTREC_REGISTER_CHANNEL  __DIOTF(FLIGHTREC_DCMD_BASE, 4, flightrec_reg_channel_t)
-#define DCMD_FLIGHTREC_INJECT_FAULT      __DIOT(FLIGHTREC_DCMD_BASE,  5, flightrec_fault_req_t)
-#define DCMD_FLIGHTREC_SEAL_SNAPSHOT     __DIOTF(FLIGHTREC_DCMD_BASE, 6, flightrec_seal_req_t)
-#define DCMD_FLIGHTREC_GET_STATS         __DIOF(FLIGHTREC_DCMD_BASE,  7, flightrec_stats_t)
-#define DCMD_FLIGHTREC_HEARTBEAT         __DION(FLIGHTREC_DCMD_BASE,  8)
+#define DCMD_FLIGHTREC_REGISTER_CLIENT   ((uint32_t)__DIOTF(FLIGHTREC_DCMD_BASE, 1, flightrec_reg_client_t))
+#define DCMD_FLIGHTREC_UNREGISTER_CLIENT ((uint32_t)__DION(FLIGHTREC_DCMD_BASE,  2))
+#define DCMD_FLIGHTREC_REGISTER_SCHEMA   ((uint32_t)__DIOTF(FLIGHTREC_DCMD_BASE, 3, flightrec_reg_schema_t))
+#define DCMD_FLIGHTREC_REGISTER_CHANNEL  ((uint32_t)__DIOTF(FLIGHTREC_DCMD_BASE, 4, flightrec_reg_channel_t))
+#define DCMD_FLIGHTREC_INJECT_FAULT      ((uint32_t)__DIOT(FLIGHTREC_DCMD_BASE,  5, flightrec_fault_req_t))
+#define DCMD_FLIGHTREC_SEAL_SNAPSHOT     ((uint32_t)__DIOTF(FLIGHTREC_DCMD_BASE, 6, flightrec_seal_req_t))
+#define DCMD_FLIGHTREC_GET_STATS         ((uint32_t)__DIOF(FLIGHTREC_DCMD_BASE,  7, flightrec_stats_t))
+#define DCMD_FLIGHTREC_HEARTBEAT         ((uint32_t)__DION(FLIGHTREC_DCMD_BASE,  8))
 #else
 #define DCMD_FLIGHTREC_REGISTER_CLIENT   0x4601u
 #define DCMD_FLIGHTREC_UNREGISTER_CLIENT 0x4602u

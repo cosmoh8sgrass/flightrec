@@ -23,7 +23,7 @@ type ai_planner_t;
 # /dev/flightrec resource manager capabilities
 allow flightrec_t self:ability {
     pathspace
-    prio:1-25
+    priority:1-25
     channel_connect
     nonroot
 };
@@ -31,7 +31,7 @@ allow_attach flightrec_t /dev/flightrec;
 
 # Safety controller: allowed to elevate SCHED_FIFO priority and connect to /dev/flightrec
 allow veh_ctrl_t self:ability {
-    prio:1-30
+    priority:1-30
     nonroot
 };
 allow veh_ctrl_t flightrec_t:channel connect;

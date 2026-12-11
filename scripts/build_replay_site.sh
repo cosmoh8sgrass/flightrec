@@ -41,6 +41,9 @@ fi
 cp "${REPO_ROOT}/host/dashboard/index.html" "${OUT}/index.html"
 cp "${MCAP_ABS}" "${OUT}/recording.mcap"
 cp "${REPO_ROOT}/host/foxglove_studio_layout.json" "${OUT}/foxglove_layout.json"
+# The dashboard asks for config.json to find the bridge; without ws_port it switches the
+# live controls off. Shipping the file keeps a 404 out of every visitor's console.
+echo '{"static_replay": true}' > "${OUT}/config.json"
 
 # The report quotes the paths it was built from; a public page should not carry the
 # builder's home directory or checkout location.
@@ -70,4 +73,4 @@ md = Path(report_md).read_text(encoding="utf-8")
 Path(report_md).write_text(scrub(md), encoding="utf-8")
 EOF
 
-echo "[build_replay_site] ${OUT}: index.html, report.json, report.md, recording.mcap, foxglove_layout.json"
+echo "[build_replay_site] ${OUT}: index.html, report.json, report.md, recording.mcap, foxglove_layout.json, config.json"

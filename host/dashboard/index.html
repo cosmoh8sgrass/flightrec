@@ -4,7 +4,11 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>QNX 8.0 /dev/flightrec — MCAP Black-Box Mission Control</title>
+  <meta name="description" content="Mission Control for a QNX OS 8.0 black-box recording: what the untrusted AI asked for, what the safety controller enforced, its real-time timing through the crash, and the AddressSanitizer report recovered from the sealed MCAP file." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230b0f17'/%3E%3Ccircle cx='8' cy='8' r='4' fill='%2338bdf8'/%3E%3C/svg%3E" />
   <style>
+    /* Filled from report.json; shown once it has loaded or failed, so nothing jumps while it fills. */
+    main[aria-busy="true"] { visibility: hidden; }
     :root {
       --bg: #0b0f17;
       --panel: #131a27;
@@ -138,7 +142,7 @@
     </div>
   </header>
 
-  <div class="grid">
+  <main class="grid" aria-busy="true">
     <div class="card span-3">
       <div class="kpi-label">MCAP Integrity</div>
       <div id="kpiIntegrity" class="kpi-val">—</div>
@@ -243,7 +247,7 @@
         <tbody id="transRows"><tr><td colspan="5" style="color:var(--muted)">No transitions loaded</td></tr></tbody>
       </table></div>
     </div>
-  </div>
+  </main>
 
 <script>
 let series = [];
@@ -814,7 +818,8 @@ fetch(reportUrl)
   .then(applyReport)
   .catch(err => showLoadError(location.protocol === 'file:'
     ? 'No report: use "Load report.json"'
-    : `No report at ${reportUrl} (${err.message}): use "Load report.json"`));
+    : `No report at ${reportUrl} (${err.message}): use "Load report.json"`))
+  .finally(() => document.querySelector('main').removeAttribute('aria-busy'));
 </script>
 </body>
 </html>

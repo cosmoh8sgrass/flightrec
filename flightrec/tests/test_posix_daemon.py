@@ -721,6 +721,16 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertEqual(session.metadata["compression"], "lz4")
         self.assertEqual(live.compression_codecs, ["lz4"])
 
+    def test_a_taken_live_mirror_port_is_reported(self) -> None:
+        taken = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(taken.close)
+        taken.bind(("0.0.0.0", 0))
+        taken.listen(1)
+        port = taken.getsockname()[1]
+        d = self.start("--live-port", str(port)).wait_ready()  # still records
+        self.assertEqual(d.stop(), 0)
+        self.assertIn(f"Live mirror NOT running: tcp port {port}:", d.text())
+
     def test_live_mirror_keeps_one_message_per_line(self) -> None:
         port = free_port()
         d = self.start("--live-port", str(port)).wait_ready()

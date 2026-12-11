@@ -808,9 +808,18 @@ class McapSink::Impl {
   }
 
   // ---- Lightweight non-blocking TCP mirror for host foxglove_bridge.py ----
+  // Recording goes on without it, but say so: otherwise the bridge just shows no
+  // data, and nothing tells anyone the port was taken.
   void start_live_tcp_server() {
+    const auto give_up = [this](int fd, const char* op) {
+      const int err = errno;
+      if (fd >= 0) ::close(fd);
+      std::cerr << "[flightrec] WARNING: Live mirror NOT running: tcp port " << cfg_.live_tcp_port
+                << ": " << op << ": " << std::strerror(err)
+                << " (recording continues; the bridge will show no live data)\n";
+    };
     int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return;
+    if (fd < 0) return give_up(fd, "socket");
     int opt = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
@@ -818,11 +827,10 @@ class McapSink::Impl {
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     addr.sin_port = htons(cfg_.live_tcp_port);
-    if (::bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0 ||
-        ::listen(fd, 4) < 0) {
-      ::close(fd);
-      return;
+    if (::bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
+      return give_up(fd, "bind");
     }
+    if (::listen(fd, 4) < 0) return give_up(fd, "listen");
     listen_fd_.store(fd, std::memory_order_release);
     live_running_.store(true, std::memory_order_release);
     accept_thread_ = std::thread([this]() { accept_loop(); });

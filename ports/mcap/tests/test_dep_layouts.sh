@@ -8,8 +8,8 @@ set -euo pipefail
 #                          ports/lz4 (CMake, shared) and ports/zstd (zstd's own
 #                          lib/Makefile via build-hooks; headers land outside
 #                          $CPUVARDIR)
-#             static     - this repo's staged static liblz4.a + libzstd.a, laid
-#                          out like scripts/verify_qnx_phase4.sh does
+#             static     - static liblz4.a + libzstd.a and all their headers
+#                          staged together in <root>/$CPUVARDIR/usr/local
 #   modes   : default    - INSTALL_ROOT is $QNX_TARGET
 #             staging    - USE_INSTALL_ROOT=true INSTALL_ROOT_nto=<stage>
 #
@@ -21,7 +21,9 @@ set -euo pipefail
 # ONLY find modes are exactly what common.mk and the toolchain produce.
 #
 # Usage: ports/mcap/tests/test_dep_layouts.sh
-#   MCAP_SRC=<foxglove/mcap checkout>  (default: third_party/mcap or ../mcap)
+#   MCAP_SRC=<foxglove/mcap checkout>
+#     (default: ../../third_party/mcap from the port, or ../../../mcap, which is
+#     the mcap clone next to build-files)
 #   LZ4_SRC=<lz4 checkout> ZSTD_SRC=<zstd checkout>  (default: clone pinned tags)
 #   KEEP_WORK=1 keeps the temporary workspace for inspection.
 

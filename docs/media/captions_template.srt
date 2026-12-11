@@ -1,0 +1,23 @@
+1
+00:00:04,000 --> 00:00:15,000
+An untrusted AI planner next to a real-time safety controller, on QNX OS 8.0
+
+2
+00:00:15,000 --> 00:00:35,000
+Foxglove MCAP ported to QNX 8.0: upstream's own tests pass on x86_64 and aarch64le
+
+3
+00:00:35,000 --> 00:01:00,000
+The AI asks for 45 m/s. QNX veh_ctrl holds the car at 14 m/s
+
+4
+00:01:00,000 --> 00:01:40,000
+ASan stops the planner. The kernel's disconnect pulse makes /dev/flightrec seal the black box
+
+5
+00:01:40,000 --> 00:02:30,000
+From the sealed file: the ASan report, the controller's timing through the crash, the line that crashed
+
+6
+00:02:30,000 --> 00:02:50,000
+Codelab, port and docs: github.com/cosmoh8sgrass/qnx

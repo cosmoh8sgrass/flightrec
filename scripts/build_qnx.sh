@@ -43,7 +43,7 @@ build_arch() {
   fi
 
   echo "[build_qnx] Built QNX 8.0 (${target_arch}) binaries in ${build_dir}:"
-  ls -lh "${build_dir}"/flightrec_* "${build_dir}"/veh_ctrl "${build_dir}"/perception_sim "${build_dir}"/ai_planner "${build_dir}"/mcap_qnx_tests "${build_dir}"/mcap_upstream_unit_tests "${build_dir}"/qnx_mcap_info "${build_dir}"/secpol_verify 2>/dev/null || true
+  ls -lh "${build_dir}"/flightrec_* "${build_dir}"/veh_ctrl "${build_dir}"/perception_sim "${build_dir}"/ai_planner "${build_dir}"/cpu_load "${build_dir}"/mcap_qnx_tests "${build_dir}"/mcap_upstream_unit_tests "${build_dir}"/qnx_mcap_info "${build_dir}"/secpol_verify 2>/dev/null || true
 }
 
 if [ "${ARCH}" = "all" ]; then

@@ -641,7 +641,8 @@ class McapSink::Impl {
   }
 
   std::string format_status_json(uint64_t active_clients,
-                                 uint64_t crashed_clients) const {
+                                 uint64_t crashed_clients,
+                                 uint64_t throttled_messages) const {
     flightrec_stats_t s {};
     fill_stats(s);
     std::ostringstream oss;
@@ -657,6 +658,7 @@ class McapSink::Impl {
         << "\"messages_written\":" << s.messages_written << ","
         << "\"bytes_written\":" << s.bytes_written << ","
         << "\"ring_drops\":" << s.ring_drops << ","
+        << "\"throttled_messages\":" << throttled_messages << ","
         << "\"active_clients\":" << active_clients << ","
         << "\"crashed_clients\":" << crashed_clients << ","
         << "\"fault_events\":" << s.fault_events << ","
@@ -1059,8 +1061,9 @@ void McapSink::fill_stats(flightrec_stats_t& out) const {
 }
 
 std::string McapSink::format_status_json(uint64_t active_clients,
-                                         uint64_t crashed_clients) const {
-  return impl_->format_status_json(active_clients, crashed_clients);
+                                         uint64_t crashed_clients,
+                                         uint64_t throttled_messages) const {
+  return impl_->format_status_json(active_clients, crashed_clients, throttled_messages);
 }
 
 }  // namespace flightrec

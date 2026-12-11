@@ -52,6 +52,7 @@ BINS := $(BUILD_DIR)/mcap_qnx_tests \
         $(BUILD_DIR)/veh_ctrl \
         $(BUILD_DIR)/perception_sim \
         $(BUILD_DIR)/ai_planner \
+        $(BUILD_DIR)/cpu_load \
         $(BUILD_DIR)/secpol_verify
 
 .PHONY: all clean test FORCE
@@ -84,6 +85,9 @@ $(BUILD_DIR)/perception_sim: flightrec/sim/perception_sim.cpp $(DEPS) | $(BUILD_
 
 $(BUILD_DIR)/ai_planner: flightrec/sim/ai_planner.cpp $(DEPS) | $(BUILD_DIR)
 	$(CXX) $(ALL_CXXFLAGS) $(INCLUDES) $< -o $@ $(ALL_LDLIBS)
+
+$(BUILD_DIR)/cpu_load: flightrec/sim/cpu_load.cpp $(DEPS) | $(BUILD_DIR)
+	$(CXX) $(ALL_CXXFLAGS) $< -o $@ $(ALL_LDLIBS)
 
 $(BUILD_DIR)/secpol_verify: flightrec/qnx/secpol_verify.cpp $(DEPS) | $(BUILD_DIR)
 	$(CXX) $(ALL_CXXFLAGS) $(INCLUDES) $< -o $@ $(ALL_LDLIBS)

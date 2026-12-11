@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -24,6 +26,11 @@ struct ClientRecord {
   uint64_t last_seen_ms = 0;
   bool graceful_close = false;
   bool timeout_reported = false;
+  // Token bucket for clients that registered as UNTRUSTED_AI or DIAGNOSTICS.
+  double tokens = 0.0;
+  uint64_t refill_ns = 0;
+  uint64_t throttled = 0;
+  uint64_t throttle_log_ms = 0;
 };
 
 // Transport-agnostic flight-recorder state machine shared by:
@@ -31,13 +38,25 @@ struct ClientRecord {
 //  - transport_posix.cpp (Linux host verification backend)
 class FlightRecEngine {
  public:
-  explicit FlightRecEngine(McapSink& sink) : sink_(sink) {}
+  // untrusted_rate_limit: messages per second (1 s burst) a client registered as
+  // UNTRUSTED_AI or DIAGNOSTICS may write; 0 = unlimited. The ring and the pre-trigger
+  // history are shared, so without it a runaway planner pushes the controller's last
+  // seconds out of the crash snapshot. Criticality is self-declared: this contains
+  // bugs, not a hostile client.
+  explicit FlightRecEngine(McapSink& sink, uint32_t untrusted_rate_limit = 0)
+      : sink_(sink), rate_limit_(untrusted_rate_limit) {}
 
   static uint64_t mono_ms() {
     using namespace std::chrono;
     return static_cast<uint64_t>(
         duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
             .count());
+  }
+
+  static uint64_t mono_ns() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(
+        duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
   }
 
   uint32_t register_client(const flightrec_reg_client_t& req, int32_t verified_pid) {
@@ -155,19 +174,51 @@ class FlightRecEngine {
     return sink_.register_channel(topic, enc, req.schema_id);
   }
 
-  bool ingest_message(uint32_t client_id,
-                      const flightrec_msg_hdr_t& hdr,
-                      const void* payload,
-                      uint64_t rx_time_ns) {
+  // 0, or the errno the writer gets back: EINVAL for a bad frame, EAGAIN for a
+  // client over its rate limit, EIO if the sink refused the record.
+  int ingest_message(uint32_t client_id,
+                     const flightrec_msg_hdr_t& hdr,
+                     const void* payload,
+                     uint64_t rx_time_ns) {
     if (hdr.magic != FLIGHTREC_MSG_MAGIC ||
         hdr.payload_len > FLIGHTREC_MAX_PAYLOAD_LEN) {
-      return false;
+      return EINVAL;
     }
     if (client_id > 0) {
-      touch_heartbeat(client_id);
+      bool refuse = false;
+      std::string name, warning;
+      {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = clients_.find(client_id);
+        if (it != clients_.end()) {
+          ClientRecord& c = it->second;
+          c.last_seen_ms = mono_ms();  // a refused message still proves the client is alive
+          c.timeout_reported = false;
+          if (is_rate_limited(c) && !take_token(c)) {
+            refuse = true;
+            ++c.throttled;
+            throttled_total_.fetch_add(1, std::memory_order_relaxed);
+            // Once per 5 s per client: the log record itself goes through the same ring.
+            if (c.throttle_log_ms == 0 || c.last_seen_ms - c.throttle_log_ms >= 5000) {
+              c.throttle_log_ms = c.last_seen_ms;
+              name = c.name;
+              warning = "Refusing messages from '" + c.name + "' over its limit of " +
+                        std::to_string(rate_limit_) + " msg/s (--untrusted-rate-limit); " +
+                        std::to_string(c.throttled) + " refused so far";
+            }
+          }
+        }
+      }
+      if (!warning.empty()) {
+        std::cerr << "[flightrec] " << warning << "\n";
+        sink_.emit_log(3, name, warning);
+      }
+      if (refuse) return EAGAIN;
     }
     return sink_.enqueue_message(hdr.channel_id, hdr.sequence, rx_time_ns,
-                                 hdr.publish_time_ns, payload, hdr.payload_len);
+                                 hdr.publish_time_ns, payload, hdr.payload_len)
+               ? 0
+               : EIO;
   }
 
   void record_ipc_latency_ns(uint64_t duration_ns) {
@@ -202,11 +253,31 @@ class FlightRecEngine {
       active = clients_.size();
     }
     return sink_.format_status_json(active,
-                                    crashed_clients_.load(std::memory_order_relaxed));
+                                    crashed_clients_.load(std::memory_order_relaxed),
+                                    throttled_total_.load(std::memory_order_relaxed));
   }
 
  private:
+  bool is_rate_limited(const ClientRecord& c) const {
+    return rate_limit_ > 0 && (c.criticality == FLIGHTREC_CRIT_UNTRUSTED_AI ||
+                               c.criticality == FLIGHTREC_CRIT_DIAGNOSTICS);
+  }
+
+  bool take_token(ClientRecord& c) const {
+    const uint64_t now = mono_ns();
+    const double cap = static_cast<double>(rate_limit_);
+    c.tokens = c.refill_ns == 0
+                   ? cap
+                   : std::min(cap, c.tokens + static_cast<double>(now - c.refill_ns) * 1e-9 * cap);
+    c.refill_ns = now;
+    if (c.tokens < 1.0) return false;
+    c.tokens -= 1.0;
+    return true;
+  }
+
   McapSink& sink_;
+  const uint32_t rate_limit_;
+  std::atomic<uint64_t> throttled_total_{0};
   std::mutex mu_;
   uint32_t next_client_id_ = 1;
   std::unordered_map<uint32_t, ClientRecord> clients_;

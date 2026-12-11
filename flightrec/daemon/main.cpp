@@ -29,7 +29,9 @@ void print_usage(const char* prog) {
             << "  --writer-prio <prio>    QNX SCHED_FIFO priority for MCAP writer (default: 10)\n"
             << "  --max-snapshots <n>     Keep at most n incident_*.mcap files, deleting the oldest;\n"
             << "                          the newest crash snapshot is always kept (default: 0 = no limit)\n"
-            << "  --max-snapshot-mb <mb>  Same, by total size of incident_*.mcap files (default: 0 = no limit)\n";
+            << "  --max-snapshot-mb <mb>  Same, by total size of incident_*.mcap files (default: 0 = no limit)\n"
+            << "  --untrusted-rate-limit <n>  Messages per second a client registered as UNTRUSTED_AI or\n"
+            << "                          DIAGNOSTICS may write; more get EAGAIN (default: 200, 0 = no limit)\n";
 }
 
 // Whole non-negative decimal number, or false.
@@ -47,6 +49,9 @@ int main(int argc, char** argv) {
   flightrec::SinkConfig cfg;
   std::string device_path;
   int ipc_rt_priority = 20;
+  // Ten times what the demo planner writes (20 Hz) leaves room for bursts of its own
+  // logs, while a runaway one still cannot crowd the controller out of the history.
+  uint32_t untrusted_rate_limit = 200;
 
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -91,6 +96,13 @@ int main(int argc, char** argv) {
       } else {
         cfg.max_snapshot_bytes = static_cast<uint64_t>(v) * 1024 * 1024;
       }
+    } else if (arg == "--untrusted-rate-limit" && i + 1 < argc) {
+      unsigned long long v = 0;
+      if (!parse_count(argv[++i], v) || v > 1000000) {
+        std::cerr << "[flightrec] --untrusted-rate-limit must be 0-1000000 messages per second\n";
+        return 2;
+      }
+      untrusted_rate_limit = static_cast<uint32_t>(v);
     } else if (arg == "-h" || arg == "--help") {
       print_usage(argv[0]);
       return EXIT_SUCCESS;
@@ -121,7 +133,7 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  flightrec::FlightRecEngine engine(sink);
+  flightrec::FlightRecEngine engine(sink, untrusted_rate_limit);
   int rc = flightrec::run_flightrec_server(engine, device_path, ipc_rt_priority,
                                            g_stop);
   sink.stop();

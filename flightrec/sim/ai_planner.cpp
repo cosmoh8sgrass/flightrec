@@ -3,6 +3,7 @@
 // /dev/flightrec. Supports runaway, stall, real SIGSEGV crash, real ASan
 // heap-buffer-overflow (`asan` / `sequence-asan`), and full sequence modes.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -43,7 +44,7 @@ constexpr uint32_t kAiCmdMagic = 0x4149434Du;
 
 void print_usage(const char* prog) {
   std::cerr << "Usage: " << prog << " [--device <path>] [--udp-port <port>]\n"
-            << "         [--fault-mode none|runaway|stall|crash|asan|sequence|sequence-asan]\n"
+            << "         [--fault-mode none|runaway|stall|crash|asan|sequence|sequence-asan|flood]\n"
             << "         [--fault-after-ms <ms>] [--duration-ms <ms>]\n";
 }
 
@@ -107,7 +108,7 @@ int main(int argc, char** argv) {
   }
   // An unknown mode used to run as "none", so a typo silently produced no fault.
   static const char* const kModes[] = {"none", "runaway", "stall", "crash",
-                                       "asan", "sequence", "sequence-asan"};
+                                       "asan", "sequence", "sequence-asan", "flood"};
   bool mode_ok = false;
   for (const char* m : kModes) mode_ok = mode_ok || fault_mode == m;
   if (!mode_ok) {
@@ -142,6 +143,21 @@ int main(int argc, char** argv) {
     std::cerr << "[ai_planner] Could not register /planner/command with /dev/flightrec\n";
     return EXIT_FAILURE;
   }
+  // flood: a debug-trace bug that logs in a tight loop, while the planner still sends
+  // its 20 Hz commands. It is how an untrusted client loads the shared recorder.
+  uint16_t ch_trace = 0;
+  if (fault_mode == "flood") {
+    ch_trace = client.register_channel(
+        "/planner/trace", "json",
+        client.register_schema(flightrec::schemas::kFoxgloveLogName, "jsonschema",
+                               flightrec::schemas::kFoxgloveLogJson));
+    if (ch_trace == 0) {
+      std::cerr << "[ai_planner] Could not register /planner/trace with /dev/flightrec\n";
+      return EXIT_FAILURE;
+    }
+  }
+  uint64_t flood_tried = 0, flood_refused = 0;
+  std::chrono::steady_clock::time_point flood_start {};
 
   if (flightrec::sanitizer_report::install_asan_forwarder(client, "ai_planner")) {
     std::cout << "[ai_planner] AddressSanitizer active: its report will be recorded in /dev/flightrec\n";
@@ -226,11 +242,35 @@ int main(int argc, char** argv) {
         << "}";
     client.publish_json(ch_cmd, seq++, oss.str(), ts_ns);
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto next_tick = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    if (ch_trace != 0 && elapsed >= fault_after_ms) {
+      if (flood_tried == 0) flood_start = std::chrono::steady_clock::now();
+      std::string trace;
+      while (!g_stop.load() && std::chrono::steady_clock::now() < next_tick) {
+        const uint64_t t = flightrec::realtime_now_ns();
+        trace = "{\"timestamp\":{\"sec\":" + std::to_string(t / 1000000000ULL) +
+                ",\"nsec\":" + std::to_string(t % 1000000000ULL) +
+                "},\"level\":1,\"message\":\"trace " + std::to_string(flood_tried) +
+                ": re-scoring candidate trajectories " + std::string(400, '.') +
+                "\",\"name\":\"ai_planner\",\"file\":\"ai_planner.cpp\",\"line\":0}";
+        if (!client.publish_json(ch_trace, static_cast<uint32_t>(flood_tried), trace, t)) {
+          ++flood_refused;
+        }
+        ++flood_tried;
+      }
+    } else {
+      std::this_thread::sleep_until(next_tick);
+    }
   }
 
   ::close(ufd);
   client.disconnect(true);
+  if (flood_tried > 0) {
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - flood_start).count();
+    std::cout << "[ai_planner] Flood: tried " << flood_tried << " trace messages in " << std::fixed
+              << std::setprecision(1) << secs << " s (" << static_cast<uint64_t>(flood_tried / std::max(secs, 0.001))
+              << "/s); /dev/flightrec refused " << flood_refused << "\n";
+  }
   std::cout << "[ai_planner] Graceful exit.\n";
   return EXIT_SUCCESS;
 }

@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import resource
 import shutil
 import signal
@@ -91,9 +92,9 @@ class Conn:
         status, n = struct.unpack("<iI", self._recv(8))
         return status, self._recv(n) if n else b""
 
-    def register(self, name: str, timeout_ms: int = 0) -> int:
+    def register(self, name: str, timeout_ms: int = 0, criticality: int = 1) -> int:
         status, _ = self.request(OP_DEVCTL, DCMD_REGISTER_CLIENT,
-                                 REG_CLIENT.pack(name.encode(), 1, timeout_ms, os.getpid(), 0))
+                                 REG_CLIENT.pack(name.encode(), criticality, timeout_ms, os.getpid(), 0))
         return status
 
     def channel(self, topic: str) -> int:
@@ -347,6 +348,57 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertEqual([p.name for p in out.glob("incident_*.mcap")], ["incident_042_manual.mcap"])
         self.assertEqual(d.stop(), 0)
 
+    def test_untrusted_flood_is_refused_but_the_controller_is_not(self) -> None:
+        d = self.start("--untrusted-rate-limit", "50").wait_ready()
+        planner, ctrl = Conn(d.sock), Conn(d.sock)
+        self.assertEqual(planner.register("planner", criticality=3), 0)  # UNTRUSTED_AI
+        self.assertEqual(ctrl.register("ctrl", criticality=2), 0)        # SAFETY_CTRL
+        ch_p, ch_c = planner.channel("/planner/trace"), ctrl.channel("/vehicle/telemetry")
+        flood = [planner.publish(ch_p, seq, b'{"t":1}') for seq in range(300)]
+        accepted = flood.count(0)
+        self.assertEqual(set(flood), {0, errno.EAGAIN})
+        self.assertLess(accepted, 100, "about one second's worth (50) plus refill")
+        self.assertEqual([ctrl.publish(ch_c, seq, b'{"t":1}') for seq in range(300)], [0] * 300)
+        self.assertEqual(ctrl.status_json()["throttled_messages"], 300 - accepted)
+        planner.close()
+        ctrl.close()
+        self.assertEqual(d.stop(), 0)
+        live = read_mcap_file(next(d.out.glob("flightrec_live_*.mcap")))
+        topic = {cid: ch.topic for cid, ch in live.channels.items()}
+        logs = [json.loads(m.data)["message"] for m in live.messages if topic[m.channel_id] == "/flightrec/logs"]
+        self.assertTrue(any("Refusing messages from 'planner'" in m for m in logs), logs)
+
+    def test_planner_flood_cannot_push_the_controller_out_of_the_history(self) -> None:
+        d = self.start().wait_ready()  # default --untrusted-rate-limit 200
+        port = str(free_port(socket.SOCK_DGRAM))
+        veh = subprocess.Popen([binary("veh_ctrl"), "--device", str(d.sock), "--udp-port", port,
+                                "--duration-ms", "5000"],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(lambda: veh.poll() is None and (veh.kill(), veh.wait()))
+        planner = subprocess.Popen([binary("ai_planner"), "--device", str(d.sock), "--udp-port", port,
+                                    "--fault-mode", "flood", "--fault-after-ms", "300", "--duration-ms", "4000"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(lambda: planner.poll() is None and (planner.kill(), planner.wait()))
+        time.sleep(2.5)  # mid-flood
+        conn = Conn(d.sock)
+        status, snap = conn.seal("mid_flood")
+        conn.close()
+        self.assertEqual(status, 0)
+        out, _ = planner.communicate(timeout=15)
+        self.assertEqual(planner.returncode, 0, out)
+        m = re.search(r"Flood: tried (\d+) trace messages .*refused (\d+)", out)
+        self.assertIsNotNone(m, out)
+        tried, refused = int(m.group(1)), int(m.group(2))
+        self.assertGreater(refused, tried // 2, out)
+        veh_out, _ = veh.communicate(timeout=15)
+        self.assertEqual(veh.returncode, 0, veh_out)
+
+        snapshot = read_mcap_file(snap)
+        topic = {cid: ch.topic for cid, ch in snapshot.channels.items()}
+        telem = sum(1 for msg in snapshot.messages if topic[msg.channel_id] == "/vehicle/telemetry")
+        # 1200 slots: unthrottled, the flood fills them in tens of milliseconds.
+        self.assertGreaterEqual(telem, 20, "the controller's last second is missing from the snapshot")
+
     def test_ctl_reports_usage_errors_without_a_daemon(self) -> None:
         ctl = binary("flightrec_ctl")
         nowhere = str(self.tmp / "none.sock")
@@ -357,7 +409,7 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertEqual(run([ctl, "--help"]).returncode, 0)
 
     def test_binaries_reject_unknown_options(self) -> None:
-        for name in ("flightrec_daemon", "veh_ctrl", "perception_sim", "ai_planner"):
+        for name in ("flightrec_daemon", "veh_ctrl", "perception_sim", "ai_planner", "cpu_load"):
             with self.subTest(name=name):
                 res = run([binary(name), "--duraton-ms", "100"])
                 self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
@@ -407,6 +459,8 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertEqual(d.stop(), 0)
         self.assertRegex(out, r"Control loop: \d+ ticks at 20 Hz, wake-up jitter p50=\d+ p99=\d+ max=\d+ us; "
                               r"/dev/flightrec logging p50=\d+ p99=\d+ max=\d+ us per tick; \d+ overruns")
+        # Timing numbers are only comparable when it is known which scheduler ran them.
+        self.assertRegex(out, r"Scheduling: (SCHED_FIFO priority 24|normal priority \(SCHED_FIFO 24 refused: .+\))")
 
         live = read_mcap_file(next(d.out.glob("flightrec_live_*.mcap")))
         topic = {cid: ch.topic for cid, ch in live.channels.items()}

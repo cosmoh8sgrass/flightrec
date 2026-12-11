@@ -99,7 +99,8 @@ class McapSink {
 
   void fill_stats(flightrec_stats_t& out) const;
   std::string format_status_json(uint64_t active_clients,
-                                 uint64_t crashed_clients) const;
+                                 uint64_t crashed_clients,
+                                 uint64_t throttled_messages) const;
 
   uint16_t fault_channel_id() const { return fault_channel_id_; }
   uint16_t log_channel_id() const { return log_channel_id_; }

@@ -54,6 +54,9 @@ add_executable(ai_planner flightrec/sim/ai_planner.cpp)
 target_include_directories(ai_planner PRIVATE flightrec/include)
 target_link_libraries(ai_planner PRIVATE Threads::Threads ${FLIGHTREC_PLATFORM_LIBS})
 
+add_executable(cpu_load flightrec/sim/cpu_load.cpp)
+target_link_libraries(cpu_load PRIVATE Threads::Threads)
+
 add_executable(secpol_verify flightrec/qnx/secpol_verify.cpp)
 target_include_directories(secpol_verify PRIVATE flightrec/include)
 target_link_libraries(secpol_verify PRIVATE ${FLIGHTREC_PLATFORM_LIBS})
@@ -74,7 +77,7 @@ if(FLIGHTREC_BUILD_ASAN_PLANNER)
 endif()
 
 if(QNX)
-    foreach(tgt flightrec_daemon flightrec_ctl veh_ctrl perception_sim ai_planner secpol_verify)
+    foreach(tgt flightrec_daemon flightrec_ctl veh_ctrl perception_sim ai_planner cpu_load secpol_verify)
         target_compile_definitions(${tgt} PRIVATE _QNX_SOURCE)
     endforeach()
 endif()
@@ -85,6 +88,7 @@ install(TARGETS
     veh_ctrl
     perception_sim
     ai_planner
+    cpu_load
     secpol_verify
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )

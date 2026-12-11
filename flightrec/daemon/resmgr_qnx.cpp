@@ -169,8 +169,9 @@ int flightrec_write(resmgr_context_t* ctp, io_write_t* msg, RESMGR_OCB_T* ocb) {
   }
 
   const uint64_t rx_ns = qnx_realtime_ns();
+  int ingest_rc = EOK;
   if (g_engine != nullptr) {
-    g_engine->ingest_message(ocb->client_id, hdr, frame_buf + sizeof(hdr), rx_ns);
+    ingest_rc = g_engine->ingest_message(ocb->client_id, hdr, frame_buf + sizeof(hdr), rx_ns);
     const uint64_t cyc_delta = ClockCycles() - cyc_start;
     const uint64_t cps = SYSPAGE_ENTRY(qtime)->cycles_per_sec;
     const uint64_t dur_ns =
@@ -196,6 +197,8 @@ int flightrec_write(resmgr_context_t* ctp, io_write_t* msg, RESMGR_OCB_T* ocb) {
     }
   }
 
+  // EAGAIN tells a client over its rate limit that this message was not recorded.
+  if (ingest_rc != EOK) return ingest_rc;
   _IO_SET_WRITE_NBYTES(ctp, nbytes);
   return _RESMGR_NPARTS(0);
 }

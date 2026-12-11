@@ -174,13 +174,17 @@ int main(int argc, char** argv) {
   std::signal(SIGINT, on_sig);
   std::signal(SIGTERM, on_sig);
 
-#if defined(__QNX__) || defined(__QNXNTO__)
+  // Asked for on Linux too, where it needs root or CAP_SYS_NICE; the line below says
+  // which one ran, because the timing numbers mean little without it.
   struct sched_param sp {};
   sp.sched_priority = rt_prio;
-  (void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
-#else
-  (void)rt_prio;
-#endif
+  const int sched_rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+  if (sched_rc == 0) {
+    std::cout << "[veh_ctrl] Scheduling: SCHED_FIFO priority " << rt_prio << "\n";
+  } else {
+    std::cout << "[veh_ctrl] Scheduling: normal priority (SCHED_FIFO " << rt_prio
+              << " refused: " << std::strerror(sched_rc) << ")\n";
+  }
 
   flightrec::Client client;
   Channels ch;

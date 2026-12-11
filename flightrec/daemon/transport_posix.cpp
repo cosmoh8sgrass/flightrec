@@ -118,15 +118,15 @@ void handle_client_session(int cfd, FlightRecEngine& engine, std::atomic<bool>& 
         send_reply(cfd, EINVAL, nullptr, 0);
         continue;
       }
-      bool ok = engine.ingest_message(client_id, hdr,
-                                      payload_buf.data() + sizeof(hdr),
-                                      wall_now_ns());
+      const int rc = engine.ingest_message(client_id, hdr,
+                                           payload_buf.data() + sizeof(hdr),
+                                           wall_now_ns());
       const uint64_t dur_ns = static_cast<uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(
               std::chrono::steady_clock::now() - t0)
               .count());
       engine.record_ipc_latency_ns(dur_ns > 0 ? dur_ns : 1);
-      send_reply(cfd, ok ? 0 : EIO, nullptr, 0);
+      send_reply(cfd, rc, nullptr, 0);
     } else if (frame.op == FLIGHTREC_POSIX_OP_READ) {
       std::string json = engine.status_json();
       send_reply(cfd, 0, json.data(), static_cast<uint32_t>(json.size()));

@@ -213,6 +213,15 @@ bool zstd_built_in() {
 #endif
 }
 
+// Makes a rename in `dir` survive a power cut. Filesystems that cannot sync a
+// directory have nothing to lose by skipping it.
+void sync_dir(const std::string& dir) {
+  const int fd = ::open(dir.c_str(), O_RDONLY);
+  if (fd < 0) return;
+  (void)::fsync(fd);
+  ::close(fd);
+}
+
 struct SnapshotFile {
   uint64_t seq = 0;
   std::string name;
@@ -492,18 +501,23 @@ class McapSink::Impl {
     auto records = history_.snapshot();
 
     // A daemon restarted into the same --out-dir counts from 1 again; skip names
-    // that exist so an earlier incident is never truncated.
+    // that exist so an earlier incident is never truncated. The file is written as
+    // <name>.partial and renamed once complete: a seal cut short by a full disk, a kill
+    // or a power cut must not leave a file that passes for a sealed incident.
     DurableFileWriter snap_file;
-    std::string snap_path;
+    std::string snap_path, tmp_path;
     uint64_t seq = 0;
-    mcap::Status st;
+    mcap::Status st(mcap::StatusCode::OpenFailed, "no free incident_ file name");
     for (int attempt = 0; attempt < 10000; ++attempt) {
       seq = next_snapshot_seq_.fetch_add(1, std::memory_order_relaxed) + 1;
       std::ostringstream fname;
       fname << cfg_.output_dir << "/incident_" << std::setw(3) << std::setfill('0')
             << seq << "_" << sanitize_tag(reason) << ".mcap";
       snap_path = fname.str();
-      st = snap_file.open(snap_path, /*exclusive=*/true);
+      tmp_path = snap_path + ".partial";
+      struct stat existing {};
+      if (::stat(snap_path.c_str(), &existing) == 0) continue;
+      st = snap_file.open(tmp_path, /*exclusive=*/true);
       if (st.ok() || snap_file.error() != EEXIST) break;
     }
     if (!st.ok()) {
@@ -561,9 +575,15 @@ class McapSink::Impl {
     snap_file.end();  // Guaranteed fsync()
     if (snap_file.error() != 0) {
       // The partial file stays for forensics, but callers must not report it as sealed.
-      std::cerr << "[flightrec] ERROR: snapshot " << snap_path << " is incomplete\n";
+      std::cerr << "[flightrec] ERROR: snapshot is incomplete; kept as " << tmp_path << "\n";
       return "";
     }
+    if (::rename(tmp_path.c_str(), snap_path.c_str()) != 0) {
+      std::cerr << "[flightrec] ERROR: rename(" << tmp_path << ") failed: "
+                << std::strerror(errno) << "\n";
+      return "";
+    }
+    sync_dir(cfg_.output_dir);
     snapshots_sealed_.fetch_add(1, std::memory_order_relaxed);
 
     {

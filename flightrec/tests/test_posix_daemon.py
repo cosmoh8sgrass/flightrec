@@ -286,6 +286,27 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertEqual(conn.stats()["snapshots_sealed"], 0)
         conn.close()
 
+    def test_a_seal_that_fails_midway_leaves_no_incident_file(self) -> None:
+        limit = 64 * 1024
+
+        def cap_file_size() -> None:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+        d = self.start(preexec=cap_file_size).wait_ready()
+        conn = Conn(d.sock)
+        self.assertEqual(conn.register("bulk"), 0)
+        ch = conn.channel("/bulk")
+        blob = json.dumps({"pad": "x" * 2000}).encode()
+        for seq in range(100):  # ~200 KB of pre-trigger history: the snapshot hits the limit
+            self.assertEqual(conn.publish(ch, seq, blob), 0)
+        status, path = conn.seal("manual")
+        conn.close()
+        self.assertEqual((status, path), (0, ""))
+        # A half-written file under the final name would pass for a sealed incident.
+        names = sorted(p.name for p in d.out.iterdir() if p.name.startswith("incident_"))
+        self.assertEqual(names, ["incident_001_manual.mcap.partial"])
+        self.assertEqual(d.stop(), 0)
+
     def test_file_size_limit_is_reported_not_fatal(self) -> None:
         limit = 64 * 1024
 

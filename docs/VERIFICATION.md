@@ -26,13 +26,17 @@ On Linux or WSL2, this builds with the Makefile, runs the SIGSEGV crash demo and
 | Foxglove 4-panel layout (`host/foxglove_studio_layout.json`) | Lichtblick 1.31 (file + live WebSocket) | 3D, Plot, State Transitions, and RosOut panels render the QNX recording |
 | Mission Control dashboard (`http://127.0.0.1:8080`) | Chromium | Shows `SAFE_CONTAINED`, Mode Strip, AI Prompt Deck, and *Export Report (.md)* |
 | `make -C ports/mcap install` / `uninstall` (`./scripts/verify_qnx_phase4.sh`) | **QNX SDP 8.0**, `x86_64` **and** `aarch64le` | Installs into a clean `INSTALL_ROOT` with LZ4 + Zstd auto-detected; `mcap.pc` carries `-L${libdir} -llz4 -lzstd` (plus `-march=armv8-a+crc` on `aarch64le`); no staging path leaks into `mcapTargets.cmake`; `uninstall` removes every installed file. Also builds from a checkout path containing spaces |
-| Upstream `foxglove/mcap` Catch2 suite (`mcap_upstream_unit_tests`) on target | **QNX OS 8.0 `x86_64` in QEMU/KVM** | 26 of 27 non-Linux test cases pass (1,658 assertions). The 27th writes a sparse file past 2 GiB and fails in the QEMU guest (the file reads back as 0 bytes); the script reruns the suite without it |
+| Upstream `foxglove/mcap` Catch2 suite (`mcap_upstream_unit_tests`) on target | **QNX OS 8.0 `x86_64` in QEMU/KVM** | All 27 non-Linux test cases pass (1,666 assertions) when `/tmp` can hold a 2 GiB sparse file (`/tmp` pointed at `/dev/shmem`). With the image's default `/tmp`, a 64 MB qnx6 partition, 26 of 27 pass (1,658 assertions) and the sweep scripts rerun without the >2 GiB case ([why](#why-the-upstream-suite-shows-26-of-27-on-qnx)) |
 | Live ASan → `/dev/flightrec` (`on -ad ai_planner_asan --fault-mode sequence-asan`) | **QNX OS 8.0 `x86_64` in QEMU/KVM** | ASan aborts `ai_planner_asan` on a 21-byte write into a 20-byte object → `_PULSE_CODE_DISCONNECT` → 3 LZ4 snapshots sealed · 674/674 msgs, 0 ring drops · `qnx_mcap_info --verify-crc` 11 chunks, 0 errors · post-mortem `SAFE_CONTAINED`, lz4 10.05× |
 | `mcap_qnx_tests` + upstream suite natively on ARM64 (`./scripts/verify_qnx_aarch64_qemu.sh`) | **QNX OS 8.0 `aarch64le` in `qemu-system-aarch64`** (`virt-4.2`, Cortex-A57, emulated) | `HW CRC32: ARMv8 FEAT_CRC32 enabled`; 8/8 `mcap_qnx_tests` incl. LZ4 8.10× and Zstd 12.11× roundtrips; upstream suite 26 of 27 (same >2 GiB sparse-file case). Throughput under full-system emulation is not meaningful |
+| ASan report recorded in the sealed snapshot (`./scripts/verify_qnx_phase4.sh`, branch `phase5-upgrades`) | **QNX OS 8.0 `x86_64` in QEMU/KVM** | `ai_planner_asan` forwards its own report before dying (`log=ok (2625 bytes), fault marker=ok`); `qnx_mcap_info --topic /flightrec/logs` prints it from the sealed crash snapshot on the target; `test_09` passes on the copied snapshot; the recorded offsets resolve with `ntox86_64-addr2line` to `trigger_heap_overflow` in `ai_planner.cpp` |
+| `qnx_mcap_info --verify-crc` data-section and summary CRCs | **QNX OS 8.0 `x86_64` in QEMU/KVM** | Live recording: 11 chunks, 677 messages, 0 errors; crash snapshot: 10 chunks, 648 messages, 0 errors; both print `Data section CRC : PASS` and `Summary CRC : PASS` |
+| `flightrec_ctl status` read of `/dev/flightrec`, recorder write-error reporting | **QNX OS 8.0 `x86_64` in QEMU/KVM** | `Recording : OK`; no `recording is incomplete` in `daemon.log`; the recorder accepted `--compression lz4`. 677 msgs ingested, 0 ring drops, handler+enqueue p50 6.85 µs, p99 115.05 µs |
+| `ports/mcap` with build-files' own `ports/lz4` + `ports/zstd` (`./scripts/verify_qnx_buildfiles_layout.sh`, build-files `main`) | **QNX SDP 8.0** build; **QNX OS 8.0 `x86_64`** (QEMU/KVM) and **`aarch64le`** (`qemu-system-aarch64`) targets | LZ4 and Zstd detected from the staging area for both architectures (zstd's headers in `<stage>/usr/local/include`, its libraries in `<stage>/<arch>/usr/local/lib`); `mcap_qnx_tests` linked against the shared `liblz4.so.1` / `libzstd.so.1` passes 8/8 on both targets (`HW CRC32` enabled on `aarch64le`); upstream suite 26 of 27 on both |
 | `veh_ctrl` holds in `AWAIT_PLANNER`, then records wake-up jitter and logging cost per tick | Linux / WSL2 + CI. **QNX run pending** (`verify_qnx_phase4.sh` requires the `Control loop:` line) | WSL2 crash demo: 133 ticks, jitter p50 297 / p99 646 / max 694 µs, logging p50 562 / p99 981 / max 998 µs, 0 overruns; worst after the crash 694 / 998 µs over 66 ticks. These are Linux numbers, not QNX ones |
 | `/dev/flightrec` logs the priority it ran at for each client (`sched_curpriority`) next to the sender's (`ctp->info.priority`) | **QNX run pending.** The changed code was compiled only against stand-in types with `-Wall -Wextra -Werror`; `scripts/check_priority_inheritance.py` was checked against passing and failing logs | `verify_qnx_phase4.sh` fails unless every client was handled at its own priority and `veh_ctrl` sent at 24 |
 | Post-mortem resolves QNX `module+offset` ASan frames (`--binary-dir`) and quotes the faulting line | Linux / WSL2 + CI on a QNX-form report. **QNX run pending** (`verify_qnx_phase4.sh` fails unless the line is the `memcpy`) | `addr2line on ai_planner_asan` → `flightrec/sim/ai_planner.cpp:64`, `std::memcpy(...)` |
-| Static Mission Control replay (`scripts/build_replay_site.sh`, Pages workflow) | Chromium, desktop and 390 px phone width | Report, `.mcap` and layout downloads load from relative paths; live controls disabled with a note. Publishing waits for a committed QNX sample and Pages |
+| Static Mission Control replay (`scripts/build_replay_site.sh`, Pages workflow) | Chromium, desktop and 390 px phone width | Report, `.mcap` and layout downloads load from relative paths; live controls disabled with a note. Publishing waits for Pages; the workflow builds from the committed QNX sample |
 
 ### Native QNX OS 8.0 Run Excerpt (`./scripts/verify_qnx_phase2.sh`, Dec 10, 2026)
 
@@ -125,17 +129,58 @@ Passed all 26 test cases with 1658 assertions.
 
 The aarch64le image needs two SDP packages beyond the x86_64 setup: `com.qnx.qnx800.target.qemuvirt` (`startup-qemu-virt`) and `com.qnx.qnx800.target.driver.virtio.devb` (`devb-virtio`); without the second, `mkqnximage` still succeeds but the guest cannot mount its disk.
 
+### Phase-5 Run Excerpt (`./scripts/verify_qnx_phase4.sh` on branch `phase5-upgrades`, Dec 11, 2026)
+
+```text
+[QNX] ai_planner_asan aborted by AddressSanitizer (status=1)
+Recording         : OK
+[flightrec] ASan report forwarded to /dev/flightrec: log=ok (2625 bytes), fault marker=ok
+[flightrec] CRASH DETECTED: Unexpected kernel disconnect from 'ai_planner' (pid=929818) without graceful unregister (crash/kill -9)
+[flightrec] Sealed crash-safe MCAP snapshot (648 records, 84332 bytes): /tmp/qnx_recordings_asan/incident_002_crash_ai_planner.mcap
+
+$ qnx_mcap_info --verify-crc flightrec_live_*.mcap
+Data section CRC  : PASS
+Summary CRC       : PASS
+CRC32 Verification: 11 chunks CRC-verified, 677 messages decoded, 0 errors -> PASS
+
+$ qnx_mcap_info --verify-crc incident_002_crash_ai_planner.mcap
+Data section CRC  : PASS
+Summary CRC       : PASS
+CRC32 Verification: 10 chunks CRC-verified, 648 messages decoded, 0 errors -> PASS
+
+$ ntox86_64-addr2line -Cfpe ai_planner_asan 0x2e706 0x2e5d9
+(anonymous namespace)::trigger_heap_overflow(char const*) at flightrec/sim/ai_planner.cpp:64
+(anonymous namespace)::trigger_heap_overflow(char const*) at flightrec/sim/ai_planner.cpp:56
+[verify_qnx_phase4] ALL CHECKS PASSED!
+```
+
+The crash snapshot from this run, its post-mortem report and the symbolized frames are committed in [`samples/qnx8-asan/`](../samples/qnx8-asan/).
+
 ## Why the upstream suite shows 26 of 27 on QNX
 
-The one failing case is upstream's `FileReader works on files larger than 2GiB` (`cpp/test/unit_tests.cpp`). It opens `std::tmpfile()`, seeks 2 GiB past the start, writes one byte, then calls `std::rewind()` and expects the file size to be 2 GiB + 1. On QNX the size reads back as 0.
+The one failing case is upstream's `FileReader works on files larger than 2GiB` (`cpp/test/unit_tests.cpp`). It opens `std::tmpfile()`, seeks 2 GiB past the start, writes one byte, then calls `std::rewind()` and expects the file size to be 2 GiB + 1. In the QEMU image the size reads back as 0.
 
-Likely cause, not yet confirmed: `rewind()` clears the stream's error flag, so if the buffered 1-byte write fails when it is flushed, the test can't see it. A write at offset 2 GiB fails if the directory `tmpfile()` uses can't hold a sparse file that large. On the QEMU image that directory is `/tmp`. If `/tmp` is RAM-backed in that image, or the guest has less free memory than 2 GiB, the flush would fail exactly like this. That would make it a limit of the test environment, not of the port. We will update this section once the check below has run on the target.
+Cause, confirmed on the target on Dec 11, 2026: a limit of the test image, not of the port.
 
-Check on the target (x86_64 QEMU):
+- `/tmp` in the `mkqnximage` QEMU image is a symlink to `/data/var/tmp`, on `/dev/hd0t179`, a **64 MB qnx6** partition with 27 MB free. It is not RAM-backed.
+- That partition does not take the 2 GiB sparse file: the buffered 1-byte write fails when it is flushed, with `ENOSPC` (`dd ... seek=2147483648` fails the same way: `dd: truncate: No space left on device`). `std::rewind()` clears the stream's error flag, so the test sees only the 0-byte size.
+- QNX's `tmpfile()` always uses `P_tmpdir` (`/tmp`) and ignores `TMPDIR`, so `TMPDIR=/data/tmp` does not help.
+- The same write on `/dev/shmem` succeeds and gives a 2,147,483,649-byte file with 0 blocks allocated. With a process-manager link that points `/tmp` at `/dev/shmem`, the full suite passes: **27 of 27 test cases, 1,666 assertions**.
+
+Probe output on QNX OS 8.0 `x86_64` (a 20-line C program: `fseeko` to 2 GiB, `fwrite` 1 byte, `fflush`, `fstat`):
+
+```text
+tmpfile()              fseeko=0 (No error) fwrite=1 fflush=-1 (No space left on device) size=0 blocks=0
+/tmp/sparse            fseeko=0 (No error) fwrite=1 fflush=-1 (No space left on device) size=0 blocks=0
+/dev/shmem/sparse      fseeko=0 (No error) fwrite=1 fflush=0 (No error) size=2147483649 blocks=0
+```
+
+To run all 27 on the QEMU image (as root; the link goes away at reboot or with `rm /tmp`):
 
 ```sh
-ls -ld /tmp; df -k /tmp /data 2>/dev/null
-cd /tmp/qnx_mcap && ./mcap_upstream_unit_tests "FileReader works on files larger than 2GiB"
-# If QNX's tmpfile() honours TMPDIR, point it at a disk-backed filesystem:
-mkdir -p /data/tmp && TMPDIR=/data/tmp ./mcap_upstream_unit_tests "FileReader works on files larger than 2GiB"
+ln -sP /dev/shmem /tmp
+/data/var/tmp/qnx_mcap/mcap_upstream_unit_tests --reporter compact   # Passed all 27 test cases with 1666 assertions.
+rm /tmp                                                              # back to /tmp -> /data/var/tmp
 ```
+
+The sweep scripts keep the default `/tmp`, so they still report 26 of 27 and rerun without this case.

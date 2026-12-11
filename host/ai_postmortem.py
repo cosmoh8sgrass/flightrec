@@ -748,7 +748,10 @@ def render_markdown_report(report: Dict[str, Any]) -> str:
         f"| Peak Untrusted AI Speed Command | {m['peak_ai_cmd_speed_mps']} m/s |",
         f"| Peak QNX Enforced Vehicle Speed | {m['peak_enforced_speed_mps']} m/s (cap: 14.0 m/s) |",
         f"| Final Vehicle Speed | {m['final_speed_mps']} m/s |",
-        f"| Time to Safe Stop after Fallback | {m['time_to_safe_stop_s']} s |",
+        "| Time to Safe Stop after Fallback | "
+        + (f"{m['time_to_safe_stop_s']} s" if m["time_to_safe_stop_s"] is not None
+           else ("not reached in this recording" if m["fallback_frames"] else "no fallback"))
+        + " |",
         f"| Envelope-Clamped Frames | {m['clamped_frames']} |",
         f"| Safe-Stop Fallback Frames | {m['fallback_frames']} |",
         *_control_loop_rows(report.get("control_loop")),

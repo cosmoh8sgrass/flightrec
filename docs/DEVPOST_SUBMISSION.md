@@ -52,7 +52,7 @@ Robots and cars now put an AI model next to a safety controller. The AI proposes
 **1. Ports `foxglove/mcap` to QNX 8.0 (`ports/mcap/`).**
 - A `qnx-ports/build-files`-style recipe (`Makefile`, `common.mk`, `nto-x86_64-o`, `nto-aarch64-le`) that installs relocatable `mcap::mcap` CMake targets and `mcap.pc`.
 - Upstream builds with **no source patches**, with LZ4 1.10.0 and Zstd 1.5.6 chunk compression, for `x86_64` and `aarch64le`. On ARM64 it turns on `-march=armv8-a+crc`, which enables upstream's hardware CRC32 path.
-- Upstream's own Catch2 suite runs on the target: 26 of 27 cases and 1,658 assertions pass on both architectures. The 27th writes a file past 2 GiB, which fails in the QEMU guest's `/tmp`.
+- Upstream's own Catch2 suite runs on the target: all 27 non-Linux cases and 1,666 assertions pass on `x86_64` with `/tmp` on `/dev/shmem`. In the QEMU image's default `/tmp`, a 64 MB partition, the one case that writes a 2 GiB sparse file can't fit, so it is 26 of 27 there, on both architectures.
 - `qnx_mcap_info --verify-crc` checks every chunk, data-section and summary CRC on the target and fails on a single flipped bit.
 
 **2. Builds `/dev/flightrec`, a black-box recorder, as a QNX resource manager (`flightrec/`).**
@@ -177,9 +177,18 @@ IPC latency (us)  : p50=7.67 | p99=194.54 | max=491.14
 CRC32 Verification: 11 chunks CRC-verified, 674 messages decoded, 0 errors -> PASS
 Verdict: SAFE_CONTAINED · Codecs=lz4 (10.05x) · CRC Errors=0
 
-⟨from the phase5 QNX run: the "[flightrec] ASan report forwarded" line, the veh_ctrl
-"Control loop: ..." line, "Recording : OK", the three "Priority inheritance:" lines, and the
-post-mortem's "[OK] addr2line ...: ai_planner.cpp:64" line⟩
+# Phase 5: the planner's own ASan report is inside the sealed black box
+[flightrec] ASan report forwarded to /dev/flightrec: log=ok (2625 bytes), fault marker=ok
+Recording         : OK
+$ qnx_mcap_info --verify-crc incident_002_crash_ai_planner.mcap
+Data section CRC  : PASS
+Summary CRC       : PASS
+CRC32 Verification: 10 chunks CRC-verified, 648 messages decoded, 0 errors -> PASS
+$ ntox86_64-addr2line -Cfpe ai_planner_asan 0x2e706 0x2e5d9
+(anonymous namespace)::trigger_heap_overflow(char const*) at flightrec/sim/ai_planner.cpp:64
+
+⟨from the next QNX run: the veh_ctrl "Control loop: ..." line, the three
+"Priority inheritance:" lines, and the post-mortem's "[OK] addr2line ...: ai_planner.cpp:64" line⟩
 
 # Codelab step 2
 $ on -ad ./buggy_sensor_asan

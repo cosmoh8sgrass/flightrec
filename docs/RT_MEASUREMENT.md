@@ -100,3 +100,6 @@ DIAGNOSTICS) and the controller missed nothing. Before the limit, the flood also
 the shared 1200-slot pre-trigger history in milliseconds: a crash snapshot sealed
 mid-flood held **0** controller records
 (`test_planner_flood_cannot_push_the_controller_out_of_the_history`).
+A connection that never registers gets the same limit, and all such connections share
+one budget, so skipping registration or opening more connections does not get around it
+(`test_connections_that_never_register_share_the_untrusted_limit`).

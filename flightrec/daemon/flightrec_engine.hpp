@@ -43,8 +43,13 @@ class FlightRecEngine {
   // history are shared, so without it a runaway planner pushes the controller's last
   // seconds out of the crash snapshot. Criticality is self-declared: this contains
   // bugs, not a hostile client.
+  // A connection that never registered declared no criticality, so it gets the same
+  // limit; all such connections share one budget, or opening more would multiply it.
   explicit FlightRecEngine(McapSink& sink, uint32_t untrusted_rate_limit = 0)
-      : sink_(sink), rate_limit_(untrusted_rate_limit) {}
+      : sink_(sink), rate_limit_(untrusted_rate_limit) {
+    unregistered_.name = "unregistered";
+    unregistered_.criticality = FLIGHTREC_CRIT_UNTRUSTED_AI;
+  }
 
   static uint64_t mono_ms() {
     using namespace std::chrono;
@@ -184,37 +189,44 @@ class FlightRecEngine {
         hdr.payload_len > FLIGHTREC_MAX_PAYLOAD_LEN) {
       return EINVAL;
     }
-    if (client_id > 0) {
-      bool refuse = false;
-      std::string name, warning;
-      {
-        std::lock_guard<std::mutex> lock(mu_);
+    bool refuse = false;
+    std::string name, warning;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      const uint64_t now_ms = mono_ms();
+      ClientRecord* c = nullptr;
+      if (client_id == 0) {
+        c = &unregistered_;
+      } else {
         auto it = clients_.find(client_id);
         if (it != clients_.end()) {
-          ClientRecord& c = it->second;
-          c.last_seen_ms = mono_ms();  // a refused message still proves the client is alive
-          c.timeout_reported = false;
-          if (is_rate_limited(c) && !take_token(c)) {
-            refuse = true;
-            ++c.throttled;
-            throttled_total_.fetch_add(1, std::memory_order_relaxed);
-            // Once per 5 s per client: the log record itself goes through the same ring.
-            if (c.throttle_log_ms == 0 || c.last_seen_ms - c.throttle_log_ms >= 5000) {
-              c.throttle_log_ms = c.last_seen_ms;
-              name = c.name;
-              warning = "Refusing messages from '" + c.name + "' over its limit of " +
-                        std::to_string(rate_limit_) + " msg/s (--untrusted-rate-limit); " +
-                        std::to_string(c.throttled) + " refused so far";
-            }
-          }
+          c = &it->second;
+          c->last_seen_ms = now_ms;  // a refused message still proves the client is alive
+          c->timeout_reported = false;
         }
       }
-      if (!warning.empty()) {
-        std::cerr << "[flightrec] " << warning << "\n";
-        sink_.emit_log(3, name, warning);
+      if (c != nullptr && is_rate_limited(*c) && !take_token(*c)) {
+        refuse = true;
+        ++c->throttled;
+        throttled_total_.fetch_add(1, std::memory_order_relaxed);
+        // Once per 5 s per client: the log record itself goes through the same ring.
+        if (c->throttle_log_ms == 0 || now_ms - c->throttle_log_ms >= 5000) {
+          c->throttle_log_ms = now_ms;
+          name = c->name;
+          warning = (client_id == 0
+                         ? std::string("Refusing messages from connections that never registered")
+                         : "Refusing messages from '" + c->name + "'") +
+                    " over the limit of " + std::to_string(rate_limit_) +
+                    " msg/s (--untrusted-rate-limit); " + std::to_string(c->throttled) +
+                    " refused so far";
+        }
       }
-      if (refuse) return EAGAIN;
     }
+    if (!warning.empty()) {
+      std::cerr << "[flightrec] " << warning << "\n";
+      sink_.emit_log(3, name, warning);
+    }
+    if (refuse) return EAGAIN;
     return sink_.enqueue_message(hdr.channel_id, hdr.sequence, rx_time_ns,
                                  hdr.publish_time_ns, payload, hdr.payload_len)
                ? 0
@@ -281,6 +293,7 @@ class FlightRecEngine {
   std::mutex mu_;
   uint32_t next_client_id_ = 1;
   std::unordered_map<uint32_t, ClientRecord> clients_;
+  ClientRecord unregistered_;
   std::atomic<uint64_t> crashed_clients_{0};
 };
 

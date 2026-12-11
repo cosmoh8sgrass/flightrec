@@ -34,7 +34,8 @@ void print_usage(const char* prog) {
             << "                          what a power cut or a killed recorder loses (default: 500, 0 = only\n"
             << "                          when a 64 KiB chunk fills)\n"
             << "  --untrusted-rate-limit <n>  Messages per second a client registered as UNTRUSTED_AI or\n"
-            << "                          DIAGNOSTICS may write; more get EAGAIN (default: 200, 0 = no limit)\n";
+            << "                          DIAGNOSTICS may write; more get EAGAIN. Connections that never\n"
+            << "                          registered share one such budget (default: 200, 0 = no limit)\n";
 }
 
 // Whole non-negative decimal number, or false.

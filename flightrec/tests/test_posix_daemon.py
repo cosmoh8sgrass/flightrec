@@ -294,6 +294,7 @@ class PosixDaemonTests(unittest.TestCase):
 
         d = self.start(preexec=cap_file_size).wait_ready()
         conn = Conn(d.sock)
+        self.assertEqual(conn.register("bulk"), 0)  # unregistered writers are rate-limited
         ch = conn.channel("/bulk")
         blob = json.dumps({"pad": "x" * 2000}).encode()
         for seq in range(200):  # ~400 KB, well past the limit
@@ -369,6 +370,26 @@ class PosixDaemonTests(unittest.TestCase):
         topic = {cid: ch.topic for cid, ch in live.channels.items()}
         logs = [json.loads(m.data)["message"] for m in live.messages if topic[m.channel_id] == "/flightrec/logs"]
         self.assertTrue(any("Refusing messages from 'planner'" in m for m in logs), logs)
+
+    def test_connections_that_never_register_share_the_untrusted_limit(self) -> None:
+        d = self.start("--untrusted-rate-limit", "50").wait_ready()
+        anon_a, anon_b, sensor = Conn(d.sock), Conn(d.sock), Conn(d.sock)
+        self.assertEqual(sensor.register("sensor", criticality=1), 0)  # SENSOR
+        ch_a, ch_b, ch_s = anon_a.channel("/anon/a"), anon_b.channel("/anon/b"), sensor.channel("/sensor")
+        flood = []
+        for seq in range(150):  # a second connection must not get a second budget
+            flood += [anon_a.publish(ch_a, seq, b'{"t":1}'), anon_b.publish(ch_b, seq, b'{"t":1}')]
+        accepted = flood.count(0)
+        self.assertEqual(set(flood), {0, errno.EAGAIN})
+        self.assertLess(accepted, 100, "about one second's worth (50) plus refill, for both together")
+        self.assertEqual([sensor.publish(ch_s, seq, b'{"t":1}') for seq in range(300)], [0] * 300)
+        for c in (anon_a, anon_b, sensor):
+            c.close()
+        self.assertEqual(d.stop(), 0)
+        live = read_mcap_file(next(d.out.glob("flightrec_live_*.mcap")))
+        topic = {cid: ch.topic for cid, ch in live.channels.items()}
+        logs = [json.loads(m.data)["message"] for m in live.messages if topic[m.channel_id] == "/flightrec/logs"]
+        self.assertTrue(any("never registered" in m for m in logs), logs)
 
     def test_planner_flood_cannot_push_the_controller_out_of_the_history(self) -> None:
         d = self.start().wait_ready()  # default --untrusted-rate-limit 200
@@ -557,6 +578,7 @@ class PosixDaemonTests(unittest.TestCase):
             return
         d.wait_ready()
         conn = Conn(d.sock)
+        self.assertEqual(conn.register("bulk"), 0)  # unregistered writers are rate-limited
         ch = conn.channel("/c")
         for seq in range(300):
             conn.publish(ch, seq, json.dumps({"seq": seq, "pad": "abc" * 100}).encode())

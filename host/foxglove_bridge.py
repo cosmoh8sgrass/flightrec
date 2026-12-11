@@ -351,7 +351,7 @@ class FoxgloveBridgeServer:
             except OSError as exc:
                 print(f"[foxglove_bridge] QNX mirror {host}:{port} not reachable ({exc}); retrying in 1 s")
                 await self.set_recorder_offline(
-                    f"no live feed from /dev/flightrec at {host}:{port} ({exc}); the recorder may be down. Retrying every 1 s."
+                    f"No live feed from /dev/flightrec at {host}:{port} ({exc}); the recorder may be down. Retrying every 1 s."
                 )
                 await asyncio.sleep(1.0)
                 continue
@@ -376,7 +376,7 @@ class FoxgloveBridgeServer:
                 writer.close()
             print(f"[foxglove_bridge] Live mirror disconnected: {reason}; {bad_events} malformed events skipped")
             await self.set_recorder_offline(
-                f"lost the live feed from /dev/flightrec at {host}:{port} ({reason}); the recorder may be down. "
+                f"Lost the live feed from /dev/flightrec at {host}:{port} ({reason}); the recorder may be down. "
                 "Retrying every 1 s."
             )
             await asyncio.sleep(1.0)

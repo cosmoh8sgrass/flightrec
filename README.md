@@ -14,7 +14,7 @@ A hands-on [codelab](codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.m
 
 ![QNX 8.0 recording in 3D: ego vehicle clamped to 14.0 m/s while the untrusted planner asks for 42.5 m/s](codelab/qnx8-asan-mcap-flightrec/img/qnx8-3d-envelope-clamp.png)
 
-![Mission Control replaying a QNX 8.0 LZ4 black-box recording](codelab/qnx8-asan-mcap-flightrec/img/mission-control.png)
+![Mission Control replaying the crash snapshot sealed on QNX 8.0, with the ASan report recovered from the black box](codelab/qnx8-asan-mcap-flightrec/img/mission-control.png)
 
 - **Target:** QNX SDP 8.0 on `x86_64` (QEMU/KVM) and `aarch64le` (`qemu-system-aarch64`)
 - **Toolchain:** `q++` / `qcc` (`gcc_ntox86_64`, `gcc_ntoaarch64le`, C++17), CMake 3.16+, QNX recursive make (`qconfig.mk` / `qtargets.mk`)
@@ -81,13 +81,14 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Check | Result |
 | :--- | :--- |
 | `make -C ports/mcap install` / `uninstall` | `x86_64` and `aarch64le`, LZ4 + Zstd detected, relocatable `mcapConfig.cmake` and `mcap.pc` |
-| Upstream `foxglove/mcap` Catch2 suite on the target | 26 of 27 cases, 1,658 assertions, on both architectures. The 27th writes a file past 2 GiB in the QEMU guest's `/tmp` ([details](docs/VERIFICATION.md#why-the-upstream-suite-shows-26-of-27-on-qnx)) |
+| Upstream `foxglove/mcap` Catch2 suite on the target | 27 of 27 cases, 1,666 assertions, on `x86_64` with `/tmp` on `/dev/shmem`. With the QEMU image's default `/tmp`, a 64 MB qnx6 partition that can't hold the 2 GiB sparse file of one case, 26 of 27 on both architectures ([details](docs/VERIFICATION.md#why-the-upstream-suite-shows-26-of-27-on-qnx)) |
 | `mcap_qnx_tests` on the target | 8/8. LZ4 8.11× and Zstd 12.11× on a 277-byte telemetry message mix |
 | ARM64 hardware CRC32 | `HW CRC32: ARMv8 FEAT_CRC32 enabled`, all 8 tests pass in `qemu-system-aarch64` |
 | Live ASan crash → `/dev/flightrec` | 674/674 messages, 0 ring drops, 3 snapshots sealed, `qnx_mcap_info --verify-crc` 0 errors, post-mortem `SAFE_CONTAINED` |
 | `/dev/flightrec` handler + enqueue time (`ClockCycles()`) | p50 7.67 µs, p99 194.54 µs (QEMU/KVM) |
 | Codelab: ASan, UBSan, UBSan trap mode, `librcheck` | All four catch their bug on the target |
-| ASan report recorded in the sealed snapshot | Verified in CI on every push (Linux). The QNX check is in `scripts/verify_qnx_phase4.sh` |
+| ASan report recorded in the sealed snapshot | On the target: `ASan report forwarded to /dev/flightrec: log=ok`, `qnx_mcap_info --topic /flightrec/logs` reads it back from the crash snapshot, and its frames resolve with `ntox86_64-addr2line` to `trigger_heap_overflow` in `ai_planner.cpp`. The snapshot is committed in [`samples/qnx8-asan/`](samples/qnx8-asan/). Also checked in CI on every push (Linux) |
+| Recording CRCs and recorder health | `qnx_mcap_info --verify-crc`: chunk, data-section and summary CRCs all pass on the live recording and the crash snapshot; `flightrec_ctl status` reports `Recording : OK` |
 
 Full table, run logs and dates: [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
@@ -102,6 +103,13 @@ Builds the port and the recorder for the host, runs the same multi-process crash
 ```
 
 CI runs these on every push, plus the LZ4/Zstd build, the live ASan crash and upstream's test suite ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+
+To look at a real QNX recording without a target, open the crash snapshot sealed on QNX OS 8.0 in [`samples/qnx8-asan/`](samples/qnx8-asan/) (drag it into Foxglove or Lichtblick, or replay it into Mission Control):
+
+```bash
+python3 host/foxglove_bridge.py --replay samples/qnx8-asan/incident_002_crash_ai_planner.mcap \
+  --report-json samples/qnx8-asan/crash_report.json
+```
 
 ### Build and run on QNX OS 8.0
 
@@ -150,6 +158,7 @@ ports/mcap/        qnx-ports/build-files-style recipe, CMake/pkg-config packagin
 flightrec/         /dev/flightrec resource manager, client SDK, demo processes, secpol, buildfile, tests
 host/              Foxglove bridge, Mission Control, AI post-mortem, LLM planner, tests (Python stdlib only)
 codelab/           QNX 8.0 codelab with its buggy_sensor.cpp exercise and screenshots
+samples/qnx8-asan/ Crash snapshot sealed on QNX OS 8.0 with its ASan report, post-mortem and symbolized frames
 scripts/           Fetch, cross-build, QEMU, deploy, and the QNX verification sweeps
 docs/              Architecture, deploy guide, verification log, upstream PR drafts, Devpost text
 ```

@@ -147,7 +147,7 @@ export LD_LIBRARY_PATH=/data/home/qnxuser/mcap:$LD_LIBRARY_PATH
 ./mcap_upstream_unit_tests --reporter compact
 ```
 
-One upstream test case writes a sparse file larger than 2 GiB. On a target whose `/tmp` cannot hold it, skip it with `./mcap_upstream_unit_tests --reporter compact "~*2GiB*"`.
+One upstream test case writes a sparse file larger than 2 GiB through `tmpfile()`, which on QNX always uses `/tmp` and ignores `TMPDIR`. On a target whose `/tmp` cannot hold it (the `mkqnximage` QEMU image's `/tmp` is a 64 MB qnx6 partition), point `/tmp` at RAM for the run with `ln -sP /dev/shmem /tmp` (undo with `rm /tmp`), or skip that case with `./mcap_upstream_unit_tests --reporter compact "~*2GiB*"`.
 
 # Building from this repository (standalone layout)
 

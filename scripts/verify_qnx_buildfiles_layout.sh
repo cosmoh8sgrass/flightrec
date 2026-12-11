@@ -15,7 +15,7 @@ set -euo pipefail
 #   WORKSPACE=/tmp/qnx-buildfiles-mcap   clones, staging area and logs (recreated)
 #   BUILD_FILES_REF=main                 qnx-ports/build-files branch to build against
 #   WITH_UPSTREAM_TESTS=1                fetch the Catch2 v2 header and build upstream tests
-#   QNX_USER=root QNX_HOST_IP=127.0.0.1 QNX_SSH_PORT=2222 TARGET_ARCH=x86_64
+#   QNX_USER=root QNX_HOST_IP=127.0.0.1 QNX_SSH_PORT=2222 QNX_TARGET_ARCH=x86_64
 #   REQUIRE_TARGET=0                     set to 1 to fail when the target is unreachable
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,7 +25,11 @@ WORKSPACE="${WORKSPACE:-/tmp/qnx-buildfiles-mcap}"
 BUILD_FILES_REF="${BUILD_FILES_REF:-main}"
 WITH_UPSTREAM_TESTS="${WITH_UPSTREAM_TESTS:-1}"
 REQUIRE_TARGET="${REQUIRE_TARGET:-0}"
-TARGET_ARCH="${TARGET_ARCH:-x86_64}"
+# Which built binaries run on the target. Not TARGET_ARCH: GNU make puts $(TARGET_ARCH) into
+# every compile ($(COMPILE.c)), so an exported TARGET_ARCH=aarch64le breaks build-files'
+# ports/zstd ("aarch64le: linker input file not found"). An old TARGET_ARCH is still read, then unset.
+QNX_TARGET_ARCH="${QNX_TARGET_ARCH:-${TARGET_ARCH:-x86_64}}"
+unset TARGET_ARCH
 LZ4_TAG="v1.10.0"
 ZSTD_TAG="v1.5.6"
 MCAP_COMMIT="9207fbdd4630e3c0681c52ab8a223187a9084ce5"
@@ -136,7 +140,7 @@ else
 fi
 echo "[OK] build-files lz4 + zstd + mcap built for ${ARCHES[*]} with LZ4 and Zstd detected."
 
-echo "=== [5/5] Running on the QNX ${TARGET_ARCH} target at ${QNX_USER}@${QNX_HOST_IP}:${QNX_SSH_PORT} ==="
+echo "=== [5/5] Running on the QNX ${QNX_TARGET_ARCH} target at ${QNX_USER}@${QNX_HOST_IP}:${QNX_SSH_PORT} ==="
 if ! ssh "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=5 "${QNX_USER}@${QNX_HOST_IP}" true 2>/dev/null; then
   if [ "${REQUIRE_TARGET}" = "1" ]; then
     echo "ERROR: QNX target not reachable."
@@ -148,8 +152,8 @@ fi
 
 BUNDLE="${WORKSPACE}/target-bundle"
 mkdir -p "${BUNDLE}"
-TLIB="${STAGE}/${TARGET_ARCH}/usr/local/lib"
-TBIN="${STAGE}/${TARGET_ARCH}/usr/local/bin"
+TLIB="${STAGE}/${QNX_TARGET_ARCH}/usr/local/lib"
+TBIN="${STAGE}/${QNX_TARGET_ARCH}/usr/local/bin"
 cp "${TBIN}/mcap_qnx_tests" "${TBIN}/qnx_mcap_info" "${BUNDLE}/"
 if [ -x "${TBIN}/mcap_upstream_unit_tests" ]; then
   cp "${TBIN}/mcap_upstream_unit_tests" "${BUNDLE}/"
@@ -181,7 +185,7 @@ LD_LIBRARY_PATH=/tmp/qnx_mcap_bf:/usr/lib:/lib ./mcap_qnx_tests
 ' 2>&1 | tee "${WORKSPACE}/target-mcap_qnx_tests.log"
 grep -q 'LZ4         : enabled' "${WORKSPACE}/target-mcap_qnx_tests.log"
 grep -q 'Zstd        : enabled' "${WORKSPACE}/target-mcap_qnx_tests.log"
-echo "[OK] mcap_qnx_tests passed on QNX ${TARGET_ARCH} with liblz4/libzstd from the build-files ports."
+echo "[OK] mcap_qnx_tests passed on QNX ${QNX_TARGET_ARCH} with liblz4/libzstd from the build-files ports."
 
 if [ -f "${BUNDLE}/mcap_upstream_unit_tests" ]; then
   ssh "${SSH_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}" '
@@ -193,7 +197,7 @@ if ! ./mcap_upstream_unit_tests --reporter compact; then
   ./mcap_upstream_unit_tests --reporter compact "~*2GiB*"
 fi
 '
-  echo "[OK] Upstream foxglove/mcap unit tests passed on QNX ${TARGET_ARCH}."
+  echo "[OK] Upstream foxglove/mcap unit tests passed on QNX ${QNX_TARGET_ARCH}."
 fi
 
 echo "[verify_qnx_buildfiles_layout] ALL CHECKS PASSED (workspace: ${WORKSPACE})"

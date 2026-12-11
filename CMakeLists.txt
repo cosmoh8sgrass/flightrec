@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(qnx_mcap_flightrec VERSION 1.0.0 LANGUAGES C CXX)
 
+# install() below uses CMAKE_INSTALL_BINDIR; without this it is only set when
+# ports/mcap happens to include GNUInstallDirs first.
+include(GNUInstallDirs)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

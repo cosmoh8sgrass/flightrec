@@ -36,8 +36,12 @@ ARCHES=(x86_64 aarch64le)
 QNX_USER="${QNX_USER:-root}"
 QNX_HOST_IP="${QNX_HOST_IP:-127.0.0.1}"
 QNX_SSH_PORT="${QNX_SSH_PORT:-2222}"
-SSH_OPTS=(-p "${QNX_SSH_PORT}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
-SCP_OPTS=(-P "${QNX_SSH_PORT}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
+# The QEMU guest gets a fresh host key on every boot, so host-key checks are off.
+# Timeouts make a dead or hung VM fail in seconds instead of hanging the run.
+COMMON_SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+                 -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+SSH_OPTS=(-p "${QNX_SSH_PORT}" "${COMMON_SSH_OPTS[@]}")
+SCP_OPTS=(-P "${QNX_SSH_PORT}" "${COMMON_SSH_OPTS[@]}")
 
 if [ -z "${QNX_HOST:-}" ] || [ -z "${QNX_TARGET:-}" ]; then
   echo "ERROR: Run 'source ~/qnx800/qnxsdp-env.sh' first."

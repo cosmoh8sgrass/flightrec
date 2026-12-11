@@ -18,9 +18,20 @@ third_party/
 recordings/
 output/
 *.mcap
+# Recordings meant for readers (e.g. the QNX crash snapshot) live under samples/.
+!samples/**/*.mcap
 *.sock
 *.pid
 *.log
+
+# Codelab build outputs (codelab/qnx8-asan-mcap-flightrec/Makefile)
+codelab/qnx8-asan-mcap-flightrec/buggy_sensor
+codelab/qnx8-asan-mcap-flightrec/buggy_sensor_asan
+codelab/qnx8-asan-mcap-flightrec/buggy_sensor_ubsan
+
+# LLM API keys for host/ai_postmortem.py and host/llm_planner.py
+.env
+.env.*
 
 # Python & Node
 __pycache__/

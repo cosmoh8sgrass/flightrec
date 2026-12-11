@@ -57,6 +57,16 @@ esac
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mcap-dep-layouts.XXXXXX")"
 cleanup() {
+  local rc=$?
+  # The dependency builds log to ${WORK}; show them before the workspace is removed,
+  # or a failed lz4/zstd build would exit with no output at all.
+  if [ "${rc}" -ne 0 ]; then
+    for f in "${WORK}"/*.log; do
+      [ -f "${f}" ] || continue
+      echo "--- last lines of ${f##*/} ---" >&2
+      tail -n 20 "${f}" >&2
+    done
+  fi
   if [ "${KEEP_WORK:-0}" = "1" ]; then
     echo "Workspace kept at ${WORK}"
   else

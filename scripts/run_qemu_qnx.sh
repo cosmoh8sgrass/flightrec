@@ -7,7 +7,7 @@ set -euo pipefail
 #   - Host 9876 -> QNX 9876 (/dev/flightrec live Foxglove mirror TCP stream)
 #
 # Usage:
-#   ./scripts/run_qemu_qnx.sh /path/to/qnx-qemu-di
+#   ./scripts/run_qemu_qnx.sh [/path/to/mkqnximage-dir]   (default: ~/qnx-qemu)
 
 QEMU_DIR="${1:-${HOME}/qnx-qemu}"
 DISK_IMG="${QEMU_DIR}/output/disk-qemu.vmdk"
@@ -21,7 +21,12 @@ if [ ! -f "${DISK_IMG}" ] || [ ! -f "${KERNEL_IFS}" ]; then
   echo "Generate one with QNX SDP 8.0:"
   echo "  source ~/qnx800/qnxsdp-env.sh"
   echo "  mkdir -p ~/qnx-qemu && cd ~/qnx-qemu"
-  echo "  mkqnximage --type=qemu --arch=x86_64 --build"
+  echo "  mkqnximage --type=qemu --arch=x86_64 --ssh-ident=\$HOME/.ssh/id_ed25519.pub --build"
+  echo "(--ssh-ident installs your public key for root, which the deploy/verify scripts log in as.)"
+  exit 1
+fi
+if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
+  echo "ERROR: qemu-system-x86_64 not found. Install with: sudo apt install -y qemu-system-x86"
   exit 1
 fi
 

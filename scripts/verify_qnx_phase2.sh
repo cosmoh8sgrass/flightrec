@@ -15,8 +15,12 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 QNX_USER="${QNX_USER:-root}"
 QNX_HOST_IP="${QNX_HOST_IP:-127.0.0.1}"
 QNX_SSH_PORT="${QNX_SSH_PORT:-2222}"
-SSH_OPTS=(-p "${QNX_SSH_PORT}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
-SCP_OPTS=(-P "${QNX_SSH_PORT}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
+# The QEMU guest gets a fresh host key on every boot, so host-key checks are off.
+# Timeouts make a dead or hung VM fail in seconds instead of hanging the run.
+COMMON_SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+                 -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+SSH_OPTS=(-p "${QNX_SSH_PORT}" "${COMMON_SSH_OPTS[@]}")
+SCP_OPTS=(-P "${QNX_SSH_PORT}" "${COMMON_SSH_OPTS[@]}")
 
 if [ -z "${QNX_HOST:-}" ] || [ -z "${QNX_TARGET:-}" ]; then
   echo "ERROR: Run 'source ~/qnx800/qnxsdp-env.sh' first."
@@ -65,9 +69,9 @@ on -ad ./buggy_sensor_asan SHORT; echo "asan_control_status=$?"
 on -ad ./buggy_sensor_asan --ubsan; echo "ubsan_status=$?"
 ' 2>&1 || true)"
   echo "${ASAN_OUT}"
-  if echo "${ASAN_OUT}" | grep -q "ERROR: AddressSanitizer: heap-buffer-overflow" \
-     && echo "${ASAN_OUT}" | grep -q "asan_control_status=0" \
-     && echo "${ASAN_OUT}" | grep -q "runtime error: signed integer overflow"; then
+  if grep -q "ERROR: AddressSanitizer: heap-buffer-overflow" <<<"${ASAN_OUT}" \
+     && grep -q "asan_control_status=0" <<<"${ASAN_OUT}" \
+     && grep -q "runtime error: signed integer overflow" <<<"${ASAN_OUT}"; then
     echo "[OK] AddressSanitizer (heap-buffer-overflow) and UBSan (signed overflow) verified on QNX OS 8.0"
   else
     echo "ERROR: expected an ASan heap-buffer-overflow report, a clean control run and a UBSan report"
@@ -88,9 +92,9 @@ LD_PRELOAD=librcheck.so MALLOC_FILLAREA=1 MALLOC_CKACCESS=1 MALLOC_ACTION=1 ./bu
 LD_PRELOAD=librcheck.so MALLOC_FILLAREA=1 MALLOC_CKACCESS=1 MALLOC_ACTION=1 ./buggy_sensor; echo "rcheck_overflow_status=$?"
 ' 2>&1 || true)"
   echo "${MEM_OUT}"
-  if echo "${MEM_OUT}" | grep -q "ubsan_trap_status=132" \
-     && echo "${MEM_OUT}" | grep -q "rcheck_control_status=0" \
-     && echo "${MEM_OUT}" | grep -q "rcheck_overflow_status=134"; then
+  if grep -q "ubsan_trap_status=132" <<<"${MEM_OUT}" \
+     && grep -q "rcheck_control_status=0" <<<"${MEM_OUT}" \
+     && grep -q "rcheck_overflow_status=134" <<<"${MEM_OUT}"; then
     echo "[OK] UBSan trap (SIGILL on signed overflow) and librcheck (abort on heap overflow) verified on QNX OS 8.0"
   else
     echo "ERROR: expected ubsan_trap_status=132, rcheck_control_status=0, rcheck_overflow_status=134"
@@ -103,13 +107,20 @@ BUILD_DIR="${REPO_ROOT}/build-qnx-x86_64" FLIGHTREC_COMPRESSION=lz4 \
   bash "${REPO_ROOT}/scripts/deploy_and_demo_qnx.sh"
 
 echo "=== [5/5] Deploying & running secpol_verify diagnostic on QNX 8.0 ==="
-scp "${SCP_OPTS[@]}" "${REPO_ROOT}/build-qnx-x86_64/secpol_verify" "${REPO_ROOT}/build-qnx-x86_64/secpol.bin" \
-  "${QNX_USER}@${QNX_HOST_IP}:/tmp/qnx_mcap/"
+# build_qnx.sh only makes secpol.bin when secpolcompile is on PATH.
+SECPOL_FILES=("${REPO_ROOT}/build-qnx-x86_64/secpol_verify")
+if [ -f "${REPO_ROOT}/build-qnx-x86_64/secpol.bin" ]; then
+  SECPOL_FILES+=("${REPO_ROOT}/build-qnx-x86_64/secpol.bin")
+else
+  echo "[verify_qnx_phase2] No secpol.bin (secpolcompile not found); running secpol_verify without it."
+fi
+scp "${SCP_OPTS[@]}" "${SECPOL_FILES[@]}" "${QNX_USER}@${QNX_HOST_IP}:/tmp/qnx_mcap/"
 ssh "${SSH_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}" '
 set -e
 /tmp/qnx_mcap/flightrec_daemon --out-dir /tmp/qnx_recordings --device /dev/flightrec --live-port 0 >/tmp/qnx_recordings/secpol_daemon.log 2>&1 &
 DPID=$!
-sleep 0.5
+i=0
+while [ ! -e /dev/flightrec ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
 /tmp/qnx_mcap/secpol_verify
 kill -INT $DPID
 wait $DPID || true

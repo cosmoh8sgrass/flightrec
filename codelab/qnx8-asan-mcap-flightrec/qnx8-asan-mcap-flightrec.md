@@ -175,6 +175,8 @@ SUMMARY: AddressSanitizer: heap-buffer-overflow (/data/var/tmp/libasan.so.8+0x28
 ==1126421==ABORTING
 ```
 
+*(On a Linux host with GCC 13, `make buggy_sensor_asan` reports the same write as `unknown-crash`, because the 21-byte write starts inside the allocation. The `0 bytes after 20-byte region` line shows it is the same heap overflow.)*
+
 Because the target lacks `llvm-symbolizer`, resolve the printed `+0x...` offsets on your host using the QNX cross `addr2line`:
 
 ```bash

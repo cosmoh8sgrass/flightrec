@@ -22,11 +22,21 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 QNX_USER="${QNX_USER:-root}"
 QNX_HOST_IP="${QNX_HOST_IP:-127.0.0.1}"
 QNX_SSH_PORT="${QNX_SSH_PORT:-2222}"
-SSH_OPTS=(-p "${QNX_SSH_PORT}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
-SCP_OPTS=(-P "${QNX_SSH_PORT}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
+# The QEMU guest gets a fresh host key on every boot, so host-key checks are off.
+# Timeouts make a dead or hung VM fail in seconds instead of hanging the run.
+COMMON_SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+                 -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+SSH_OPTS=(-p "${QNX_SSH_PORT}" "${COMMON_SSH_OPTS[@]}")
+SCP_OPTS=(-P "${QNX_SSH_PORT}" "${COMMON_SSH_OPTS[@]}")
 
 if [ -z "${QNX_HOST:-}" ] || [ -z "${QNX_TARGET:-}" ]; then
   echo "ERROR: Run 'source ~/qnx800/qnxsdp-env.sh' first."
+  exit 1
+fi
+
+# Step 1 builds for several minutes before it first needs the target; check it is up now.
+if ! ssh "${SSH_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}" true; then
+  echo "ERROR: cannot ssh to ${QNX_USER}@${QNX_HOST_IP}:${QNX_SSH_PORT}. Start the VM with ./scripts/run_qemu_qnx.sh."
   exit 1
 fi
 
@@ -62,6 +72,8 @@ for arch in x86_64 aarch64le; do
   if [ "${arch}" = "aarch64le" ]; then
     grep -q -- '-march=armv8-a+crc' "${PC_FILE}"
   fi
+  # grep on a missing file returns 2, which the leak check below would read as "no leak".
+  [ -f "${TARGETS_FILE}" ] || { echo "ERROR: ${TARGETS_FILE} was not installed"; exit 1; }
   if grep -q "${RECIPE_STAGE}" "${TARGETS_FILE}"; then
     echo "ERROR: Absolute staging path leaked into ${TARGETS_FILE}!"
     exit 1
@@ -134,7 +146,13 @@ rm -f /tmp/qnx_recordings_asan/*.mcap /tmp/qnx_recordings_asan/*.log
 /tmp/qnx_mcap/flightrec_daemon --out-dir /tmp/qnx_recordings_asan --device /dev/flightrec \
   --compression lz4 --posttrigger-ms 1800 --live-port 0 > /tmp/qnx_recordings_asan/daemon.log 2>&1 &
 DPID=$!
-sleep 0.8
+i=0
+while [ ! -e /dev/flightrec ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+if [ ! -e /dev/flightrec ] || ! kill -0 $DPID 2>/dev/null; then
+  cat /tmp/qnx_recordings_asan/daemon.log
+  echo "ERROR: flightrec_daemon did not come up on /dev/flightrec"
+  exit 1
+fi
 
 /tmp/qnx_mcap/veh_ctrl --duration-ms 6800 > /tmp/qnx_recordings_asan/veh.log 2>&1 &
 VPID=$!
@@ -145,8 +163,15 @@ LD_LIBRARY_PATH=/tmp/qnx_mcap:/usr/lib:/lib \
   > /tmp/qnx_recordings_asan/ai_asan.log 2>&1 &
 AIPID=$!
 
-wait $AIPID || echo "[QNX] ai_planner_asan aborted by AddressSanitizer (status=$?)"
-wait $VPID $PPID_S
+if wait $AIPID; then
+  echo "ERROR: ai_planner_asan exited 0; AddressSanitizer did not stop it"
+  exit 1
+else
+  echo "[QNX] ai_planner_asan aborted by AddressSanitizer (status=$?)"
+fi
+# One wait per PID: "wait A B" returns only the status of B.
+wait $VPID
+wait $PPID_S
 
 echo "=== cat /dev/flightrec ==="
 cat /dev/flightrec
@@ -154,7 +179,7 @@ echo "=== flightrec_ctl status ==="
 /tmp/qnx_mcap/flightrec_ctl status
 
 kill -INT $DPID
-wait $DPID || true
+wait $DPID
 
 echo "=== ai_planner_asan ASan excerpt ==="
 head -n 30 /tmp/qnx_recordings_asan/ai_asan.log
@@ -175,6 +200,7 @@ LIVE_MCAP=$(ls -t /tmp/qnx_recordings_asan/flightrec_live_*.mcap | head -n 1)
 
 echo "=== ASan report read back from the sealed crash snapshot, on target ==="
 CRASH_MCAP=$(ls /tmp/qnx_recordings_asan/incident_*_crash_ai_planner.mcap | head -n 1)
+/tmp/qnx_mcap/qnx_mcap_info --verify-crc "$CRASH_MCAP"
 /tmp/qnx_mcap/qnx_mcap_info --topic /flightrec/logs "$CRASH_MCAP" > /tmp/qnx_recordings_asan/logs_dump.txt
 grep -A 6 "FATAL ai_planner" /tmp/qnx_recordings_asan/logs_dump.txt
 grep -q "ERROR: AddressSanitizer: heap-buffer-overflow" /tmp/qnx_recordings_asan/logs_dump.txt
@@ -182,9 +208,12 @@ grep -q "ERROR: AddressSanitizer: heap-buffer-overflow" /tmp/qnx_recordings_asan
 
 LOCAL_ASAN_OUT="${REPO_ROOT}/recordings/qnx8-asan-run"
 mkdir -p "${LOCAL_ASAN_OUT}"
+# Stale recordings from an earlier run would be picked up by the ls below.
+rm -f "${LOCAL_ASAN_OUT}"/*.mcap
 scp "${SCP_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}:/tmp/qnx_recordings_asan/*.mcap" "${LOCAL_ASAN_OUT}/"
 LIVE_LOCAL="$(ls -t "${LOCAL_ASAN_OUT}"/flightrec_live_*.mcap | head -n 1)"
-python3 "${REPO_ROOT}/host/ai_postmortem.py" "${LIVE_LOCAL}" --no-llm \
+# --strict exits non-zero unless the verdict is SAFE_CONTAINED or NOMINAL.
+python3 "${REPO_ROOT}/host/ai_postmortem.py" "${LIVE_LOCAL}" --no-llm --strict \
   --json-out "${LOCAL_ASAN_OUT}/report.json" \
   --md-out "${LOCAL_ASAN_OUT}/report.md"
 grep -q "SAFE_CONTAINED" "${LOCAL_ASAN_OUT}/report.md"

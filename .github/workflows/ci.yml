@@ -2,13 +2,27 @@ name: CI — qnx-mcap Port, FlightRec & Host Tests
 
 on:
   push:
-    branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces the run in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   verify-port-and-stack:
     runs-on: ubuntu-24.04
+    # A hung daemon or simulator must not hold a runner for the 6-hour default.
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -34,12 +48,15 @@ jobs:
 
       - name: Verify relocatable CMake install & pkg-config metadata
         run: |
-          cmake --install build-ci --prefix /tmp/ci-mcap-install
-          grep -q -- 'prefix=\${pcfiledir}/\.\./\.\.' /tmp/ci-mcap-install/lib*/pkgconfig/mcap.pc
-          grep -q -- '-L\${libdir}' /tmp/ci-mcap-install/lib*/pkgconfig/mcap.pc
-          grep -q -- '-llz4' /tmp/ci-mcap-install/lib*/pkgconfig/mcap.pc
-          grep -q -- '-lzstd' /tmp/ci-mcap-install/lib*/pkgconfig/mcap.pc
-          if grep -q "${PWD}" /tmp/ci-mcap-install/lib*/cmake/mcap/mcapTargets.cmake; then
+          PREFIX="${RUNNER_TEMP}/ci-mcap-install"
+          cmake --install build-ci --prefix "${PREFIX}"
+          PC="$(ls "${PREFIX}"/lib*/pkgconfig/mcap.pc)"
+          TARGETS="$(ls "${PREFIX}"/lib*/cmake/mcap/mcapTargets.cmake)"
+          grep -q -- 'prefix=\${pcfiledir}/\.\./\.\.' "${PC}"
+          grep -q -- '-L\${libdir}' "${PC}"
+          grep -q -- '-llz4' "${PC}"
+          grep -q -- '-lzstd' "${PC}"
+          if grep -q "${PWD}" "${TARGETS}"; then
             echo "ERROR: host build path leaked into mcapTargets.cmake"
             exit 1
           fi
@@ -51,37 +68,73 @@ jobs:
 
       - name: Run live ASan-killed ai_planner_asan -> flightrec_daemon (LZ4) & verify CRC + post-mortem
         run: |
-          mkdir -p /tmp/ci_flightrec
-          ./build-ci/flightrec_daemon --out-dir /tmp/ci_flightrec --compression lz4 --posttrigger-ms 1800 --live-port 0 > /tmp/ci_flightrec/daemon.log 2>&1 &
+          OUT="${RUNNER_TEMP}/ci_flightrec"
+          SOCK="${OUT}/flightrec.sock"
+          mkdir -p "${OUT}"
+          ./build-ci/flightrec_daemon --out-dir "${OUT}" --device "${SOCK}" --compression lz4 \
+            --posttrigger-ms 1800 --live-port 0 > "${OUT}/daemon.log" 2>&1 &
           DPID=$!
-          sleep 0.4
-          ./build-ci/veh_ctrl --duration-ms 6600 > /tmp/ci_flightrec/veh.log 2>&1 &
+          for _ in $(seq 50); do [ -S "${SOCK}" ] && break; sleep 0.1; done
+          [ -S "${SOCK}" ] || { cat "${OUT}/daemon.log"; exit 1; }
+          ./build-ci/veh_ctrl --device "${SOCK}" --duration-ms 6600 > "${OUT}/veh.log" 2>&1 &
           VPID=$!
-          ./build-ci/perception_sim --duration-ms 6600 > /tmp/ci_flightrec/perc.log 2>&1 &
+          ./build-ci/perception_sim --device "${SOCK}" --duration-ms 6600 > "${OUT}/perc.log" 2>&1 &
           PPID_S=$!
-          ./build-ci/ai_planner_asan --fault-mode sequence-asan --fault-after-ms 1500 --duration-ms 5000 > /tmp/ci_flightrec/ai.log 2>&1 &
+          ./build-ci/ai_planner_asan --device "${SOCK}" --fault-mode sequence-asan --fault-after-ms 1500 \
+            --duration-ms 5000 > "${OUT}/ai.log" 2>&1 &
           AIPID=$!
-          wait "$AIPID" || true
-          wait "$VPID" "$PPID_S"
-          ./build-ci/flightrec_ctl status
+          AI_RC=0; wait "$AIPID" || AI_RC=$?
+          # One wait per PID: `wait A B` returns only B's status.
+          wait "$VPID"
+          wait "$PPID_S"
+          [ "$AI_RC" -ne 0 ] || { echo "ai_planner_asan exited 0; ASan did not stop it"; exit 1; }
+          ./build-ci/flightrec_ctl --device "${SOCK}" status
           kill -INT "$DPID"
-          wait "$DPID" || true
-          grep -q "AddressSanitizer: heap-buffer-overflow" /tmp/ci_flightrec/ai.log
-          grep -q "ASan report forwarded to /dev/flightrec: log=ok" /tmp/ci_flightrec/ai.log
-          grep -q "CRASH DETECTED" /tmp/ci_flightrec/daemon.log
-          LIVE_MCAP="$(ls -t /tmp/ci_flightrec/flightrec_live_*.mcap | head -n 1)"
+          wait "$DPID"
+          grep -q "ERROR: AddressSanitizer: heap-buffer-overflow" "${OUT}/ai.log"
+          grep -q "ASan report forwarded to /dev/flightrec: log=ok" "${OUT}/ai.log"
+          grep -q "CRASH DETECTED" "${OUT}/daemon.log"
+          LIVE_MCAP="$(ls -t "${OUT}"/flightrec_live_*.mcap | head -n 1)"
           ./build-ci/qnx_mcap_info --verify-crc "$LIVE_MCAP"
-          CRASH_MCAP="$(ls /tmp/ci_flightrec/incident_*_crash_ai_planner.mcap | head -n 1)"
-          ./build-ci/qnx_mcap_info --topic /flightrec/logs "$CRASH_MCAP" > /tmp/ci_flightrec/logs_dump.txt
-          grep -q "ERROR: AddressSanitizer: heap-buffer-overflow" /tmp/ci_flightrec/logs_dump.txt
-          FLIGHTREC_TEST_DIR=/tmp/ci_flightrec FLIGHTREC_EXPECT_ASAN=1 python3 -m unittest -v host/tests/test_mcap_and_analyzer.py
-          python3 host/ai_postmortem.py "$LIVE_MCAP" --no-llm --json-out /tmp/ci_flightrec/report.json --md-out /tmp/ci_flightrec/report.md
+          CRASH_MCAP="$(ls "${OUT}"/incident_*_crash_ai_planner.mcap | head -n 1)"
+          ./build-ci/qnx_mcap_info --verify-crc "$CRASH_MCAP"
+          ./build-ci/qnx_mcap_info --topic /flightrec/logs "$CRASH_MCAP" > "${OUT}/logs_dump.txt"
+          grep -q "ERROR: AddressSanitizer: heap-buffer-overflow" "${OUT}/logs_dump.txt"
+          FLIGHTREC_TEST_DIR="${OUT}" FLIGHTREC_EXPECT_ASAN=1 python3 -m unittest -v host.tests.test_mcap_and_analyzer
+          python3 host/ai_postmortem.py "$LIVE_MCAP" --no-llm --strict \
+            --json-out "${OUT}/report.json" --md-out "${OUT}/report.md"
+
+      - name: Run the Makefile build & SIGSEGV crash demo (scripts/run_local_demo.sh)
+        run: OUT_DIR="${RUNNER_TEMP}/local_demo" ./scripts/run_local_demo.sh
 
       - name: Verify Codelab ASan & UBSan companion reproducer
         run: |
           make -C codelab/qnx8-asan-mcap-flightrec all
-          (codelab/qnx8-asan-mcap-flightrec/buggy_sensor_asan 2>&1 || true) | grep -q "AddressSanitizer"
-          (codelab/qnx8-asan-mcap-flightrec/buggy_sensor_asan --ubsan 2>&1 || true) | grep -qi "runtime error"
+          DIR=codelab/qnx8-asan-mcap-flightrec
+          OUT="${RUNNER_TEMP}/ci_flightrec"
+          mkdir -p "${OUT}"
+          if "${DIR}/buggy_sensor_asan" > "${OUT}/codelab_asan.txt" 2>&1; then
+            echo "buggy_sensor_asan exited 0; ASan did not stop it"; exit 1
+          fi
+          # GCC on Ubuntu labels this 21-byte write "unknown-crash" (it starts inside the
+          # buffer) where QNX says "heap-buffer-overflow"; the region line pins the bug either way.
+          grep -q "ERROR: AddressSanitizer: " "${OUT}/codelab_asan.txt"
+          grep -Eq "0 bytes (after|to the right of) 20-byte region" "${OUT}/codelab_asan.txt"
+          grep -q "buggy_sensor.cpp" "${OUT}/codelab_asan.txt"
+          "${DIR}/buggy_sensor_asan" --ubsan > "${OUT}/codelab_ubsan.txt" 2>&1 || true
+          grep -q "runtime error: signed integer overflow" "${OUT}/codelab_ubsan.txt"
+          # Trap mode has no runtime: the overflow must kill the process with SIGILL (exit 132).
+          RC=0; "${DIR}/buggy_sensor_ubsan" --ubsan > /dev/null 2>&1 || RC=$?
+          [ "$RC" -eq 132 ] || { echo "buggy_sensor_ubsan --ubsan exited ${RC}, expected 132 (SIGILL)"; exit 1; }
 
       - name: Verify ports/mcap finds LZ4 + Zstd in build-files and staged dependency layouts
         run: ./ports/mcap/tests/test_dep_layouts.sh
+
+      - name: Upload recordings, logs & post-mortem reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flightrec-ci-output
+          path: ${{ runner.temp }}/ci_flightrec
+          if-no-files-found: ignore
+          retention-days: 7

@@ -22,9 +22,19 @@ if [ ! -d "${DEST_DIR}/.git" ]; then
   git clone --no-checkout --filter=blob:none "${UPSTREAM_URL}" "${DEST_DIR}"
   git -C "${DEST_DIR}" checkout "${UPSTREAM_COMMIT}"
 else
-  echo "[fetch_mcap] Resetting existing checkout at ${DEST_DIR} to ${UPSTREAM_COMMIT}..."
-  git -C "${DEST_DIR}" checkout -- .
-  git -C "${DEST_DIR}" checkout "${UPSTREAM_COMMIT}"
+  # MCAP_DIR may point at someone's own mcap checkout: never throw away their edits.
+  if [ -n "$(git -C "${DEST_DIR}" status --porcelain --untracked-files=no)" ]; then
+    echo "[fetch_mcap] ERROR: ${DEST_DIR} has local changes. Commit or stash them, or delete the" >&2
+    echo "             directory, then re-run. The port builds the pinned upstream sources unpatched." >&2
+    exit 1
+  fi
+  # When the pin moves forward, an older clone does not have the new commit yet.
+  if ! git -C "${DEST_DIR}" cat-file -e "${UPSTREAM_COMMIT}^{commit}" 2>/dev/null; then
+    echo "[fetch_mcap] Fetching ${UPSTREAM_COMMIT} into the existing checkout..."
+    git -C "${DEST_DIR}" fetch --filter=blob:none origin "${UPSTREAM_COMMIT}"
+  fi
+  echo "[fetch_mcap] Checking out ${UPSTREAM_COMMIT} in ${DEST_DIR}..."
+  git -C "${DEST_DIR}" checkout -q "${UPSTREAM_COMMIT}"
 fi
 
 if [ "${FETCH_CATCH2}" = "1" ] && [ ! -f "${CATCH2_DEST}" ]; then
@@ -33,14 +43,17 @@ if [ "${FETCH_CATCH2}" = "1" ] && [ ! -f "${CATCH2_DEST}" ]; then
     mkdir -p "$(dirname "${CATCH2_DEST}")"
     TMP_CATCH="${CATCH2_DEST}.tmp.$$"
     if curl -fsSL "${CATCH2_URL}" -o "${TMP_CATCH}"; then
+      # The header is compiled into a test binary, so it is installed only once verified.
       if command -v sha256sum >/dev/null 2>&1; then
         GOT_SHA="$(sha256sum "${TMP_CATCH}" | awk '{print $1}')"
-        if [ "${GOT_SHA}" != "${CATCH2_SHA256}" ]; then
-          echo "[fetch_mcap] WARN: Catch2 SHA-256 mismatch (${GOT_SHA}); skipping optional upstream unit tests."
-          rm -f "${TMP_CATCH}"
-        else
-          mv "${TMP_CATCH}" "${CATCH2_DEST}"
-        fi
+      elif command -v shasum >/dev/null 2>&1; then
+        GOT_SHA="$(shasum -a 256 "${TMP_CATCH}" | awk '{print $1}')"
+      else
+        GOT_SHA="(no sha256sum or shasum to check it)"
+      fi
+      if [ "${GOT_SHA}" != "${CATCH2_SHA256}" ]; then
+        echo "[fetch_mcap] WARN: Catch2 SHA-256 not verified: ${GOT_SHA}; skipping optional upstream unit tests."
+        rm -f "${TMP_CATCH}"
       else
         mv "${TMP_CATCH}" "${CATCH2_DEST}"
       fi

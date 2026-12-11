@@ -56,6 +56,13 @@ if qemu-system-aarch64 -machine help 2>/dev/null | grep -qw "virt-4.2"; then
   MACHINE_TYPE="virt-4.2"
 fi
 
+# A VM left over from an earlier run would hold the port: QEMU would fail to start,
+# and the SSH checks below would pass against the old guest instead.
+if (exec 3<>"/dev/tcp/127.0.0.1/${SSH_PORT}") 2>/dev/null; then
+  echo "ERROR: 127.0.0.1:${SSH_PORT} is already in use (an earlier QEMU still running?). Stop it, or set QNX_ARM_SSH_PORT."
+  exit 1
+fi
+
 QEMU_LOG="/tmp/qnx_aarch64_qemu.log"
 echo "=== Booting QNX OS 8.0 aarch64le in qemu-system-aarch64 (-machine ${MACHINE_TYPE}, SSH on 127.0.0.1:${SSH_PORT}) ==="
 qemu-system-aarch64 \
@@ -78,6 +85,10 @@ trap 'kill "${QEMU_PID}" 2>/dev/null || true; wait "${QEMU_PID}" 2>/dev/null || 
 echo "Waiting for QNX 8.0 aarch64le SSH on 127.0.0.1:${SSH_PORT} (software ARM64 boot takes ~15-60s)..."
 READY=0
 for _ in $(seq 1 45); do
+  if ! kill -0 "${QEMU_PID}" 2>/dev/null; then
+    echo "ERROR: qemu-system-aarch64 exited during boot."
+    break
+  fi
   if ssh "${SSH_OPTS[@]}" root@127.0.0.1 "uname -a" 2>/dev/null; then
     READY=1
     break

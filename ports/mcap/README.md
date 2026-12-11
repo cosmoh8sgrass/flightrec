@@ -12,7 +12,7 @@ This port builds the C++ library of [foxglove/mcap](https://github.com/foxglove/
 - the headers to `<install-root>/<arch>/usr/local/include/mcap`
 - a CMake package (`find_package(mcap CONFIG)`, target `mcap::mcap`) and `mcap.pc` for pkg-config
 - `mcap_qnx_tests`: round-trip (none/LZ4/Zstd), crash-truncation recovery and throughput tests
-- `qnx_mcap_info`: prints the header, channels and statistics of an MCAP file, and checks chunk CRC32s with `--verify-crc`
+- `qnx_mcap_info`: prints the header, channels and statistics of an MCAP file, and checks chunk CRC32s with `--verify-crc`; `--topic <name>` prints that topic's messages (`foxglove.Log` entries as plain text)
 - `mcap_upstream_unit_tests`: upstream's `cpp/test/unit_tests.cpp`, only when the Catch2 v2 header is available (see below)
 
 LZ4 and Zstd chunk compression are optional. The port uses the libraries installed by `build-files/ports/lz4` and `build-files/ports/zstd` when it finds them in `$QNX_TARGET` or the staging area. When one is missing, the CMake log says so and mcap is built with `MCAP_COMPRESSION_NO_LZ4` or `MCAP_COMPRESSION_NO_ZSTD`.

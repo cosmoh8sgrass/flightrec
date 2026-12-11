@@ -12,6 +12,16 @@ This repository does two things on QNX OS 8.0:
 
 A hands-on [codelab](codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md) teaches the QNX parts: ASan and UBSan on QNX 8.0, crash detection with `_PULSE_CODE_DISCONNECT`, and recording to MCAP.
 
+**Start here**
+
+| To see | Go to |
+| :--- | :--- |
+| What ran on QNX 8.0, with numbers | [Results on QNX OS 8.0](#results-on-qnx-os-80), then the run logs in [docs/VERIFICATION.md](docs/VERIFICATION.md) |
+| The one script that checks every claim on QNX | [`scripts/verify_qnx_phase4.sh`](scripts/verify_qnx_phase4.sh) |
+| The demo without QNX, in about 2 minutes | [`./scripts/run_local_demo.sh`](#without-qnx-linux-or-wsl2-about-2-minutes) |
+| The tutorial | [the codelab](codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md) |
+| How it fits together | [Architecture](#architecture) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+
 ![QNX 8.0 recording in 3D: ego vehicle clamped to 14.0 m/s while the untrusted planner asks for 42.5 m/s](codelab/qnx8-asan-mcap-flightrec/img/qnx8-3d-envelope-clamp.png)
 
 ![Mission Control replaying a QNX 8.0 LZ4 black-box recording](codelab/qnx8-asan-mcap-flightrec/img/mission-control.png)

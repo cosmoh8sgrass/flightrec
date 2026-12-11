@@ -329,4 +329,11 @@ int run_flightrec_server(FlightRecEngine& engine,
                          int ipc_rt_priority,
                          std::atomic<bool>& stop_flag);
 
+#if !defined(__QNX__) && !defined(__QNXNTO__)
+// False, with the reason on stderr, if the socket path is too long or another daemon
+// serves it. Asked before the recording is created, so a daemon that cannot start
+// leaves no empty flightrec_live_*.mcap behind.
+bool device_usable(const std::string& device_path);
+#endif
+
 }  // namespace flightrec

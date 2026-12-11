@@ -245,6 +245,34 @@ void handle_client_session(int cfd, FlightRecEngine& engine, std::atomic<bool>& 
 
 }  // namespace
 
+bool device_usable(const std::string& device_path) {
+  const std::string sock_path =
+      device_path.empty() ? FLIGHTREC_POSIX_SOCK_PATH : device_path;
+  struct sockaddr_un addr {};
+  addr.sun_family = AF_UNIX;
+  if (sock_path.size() >= sizeof(addr.sun_path)) {
+    // strncpy would bind a truncated path that no client asks for.
+    std::cerr << "[flightrec] Socket path is longer than " << sizeof(addr.sun_path) - 1
+              << " bytes: " << sock_path << "\n";
+    return false;
+  }
+  std::strncpy(addr.sun_path, sock_path.c_str(), sizeof(addr.sun_path) - 1);
+
+  // Unlinking a live socket would silently take over another daemon's clients.
+  int probe = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  if (probe >= 0) {
+    const bool live =
+        ::connect(probe, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0;
+    ::close(probe);
+    if (live) {
+      std::cerr << "[flightrec] Another flightrec_daemon is already serving " << sock_path
+                << "; stop it or pass a different --device\n";
+      return false;
+    }
+  }
+  return true;
+}
+
 int run_flightrec_server(FlightRecEngine& engine,
                          const std::string& device_path,
                          int ipc_rt_priority,
@@ -252,31 +280,12 @@ int run_flightrec_server(FlightRecEngine& engine,
   (void)ipc_rt_priority;
   const std::string sock_path =
       device_path.empty() ? FLIGHTREC_POSIX_SOCK_PATH : device_path;
+  // Checked again: another daemon may have started since main() asked.
+  if (!device_usable(device_path)) return EXIT_FAILURE;
 
   struct sockaddr_un addr {};
   addr.sun_family = AF_UNIX;
-  if (sock_path.size() >= sizeof(addr.sun_path)) {
-    // strncpy would bind a truncated path that no client asks for.
-    std::cerr << "[flightrec] Socket path is longer than " << sizeof(addr.sun_path) - 1
-              << " bytes: " << sock_path << "\n";
-    return EXIT_FAILURE;
-  }
   std::strncpy(addr.sun_path, sock_path.c_str(), sizeof(addr.sun_path) - 1);
-
-  // Unlinking a live socket would silently take over another daemon's clients.
-  {
-    int probe = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if (probe >= 0) {
-      const bool live =
-          ::connect(probe, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0;
-      ::close(probe);
-      if (live) {
-        std::cerr << "[flightrec] Another flightrec_daemon is already serving " << sock_path
-                  << "; stop it or pass a different --device\n";
-        return EXIT_FAILURE;
-      }
-    }
-  }
 
   ::unlink(sock_path.c_str());
   int lfd = ::socket(AF_UNIX, SOCK_STREAM, 0);

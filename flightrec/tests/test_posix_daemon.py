@@ -202,6 +202,9 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertIsNotNone(rc, "second daemon took over the first one's socket")
         self.assertNotEqual(rc, 0)
         self.assertIn("already serving", second.text())
+        # It recorded nothing, so it must not leave a recording or claim a clean run.
+        self.assertEqual(list((self.tmp / "out2").glob("*.mcap")), [])
+        self.assertNotIn("Clean shutdown", second.text())
         conn = Conn(first.sock)
         self.assertEqual(conn.status_json()["device"], "/dev/flightrec")
         conn.close()
@@ -211,6 +214,7 @@ class PosixDaemonTests(unittest.TestCase):
         d = self.start(sock=self.tmp / ("s" * 120))
         self.assertEqual(d.exit_code_within(5), 1, d.text())
         self.assertIn("longer than", d.text())
+        self.assertEqual(list(d.out.glob("*.mcap")), [])
 
     def test_unknown_request_gets_a_reply(self) -> None:
         conn = Conn(self.start().wait_ready().sock)

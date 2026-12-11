@@ -134,6 +134,9 @@ int main(int argc, char** argv) {
   // not kill the recorder (and the black box with it).
   std::signal(SIGXFSZ, SIG_IGN);
 
+#if !defined(__QNX__) && !defined(__QNXNTO__)
+  if (!flightrec::device_usable(device_path)) return EXIT_FAILURE;
+#endif
   flightrec::McapSink sink(cfg);
   if (!sink.start()) {
     std::cerr << "[flightrec] Failed to initialize MCAP sink\n";
@@ -144,6 +147,10 @@ int main(int argc, char** argv) {
   int rc = flightrec::run_flightrec_server(engine, device_path, ipc_rt_priority,
                                            g_stop);
   sink.stop();
-  std::cout << "[flightrec] Clean shutdown complete; live MCAP sealed.\n";
+  if (rc == EXIT_SUCCESS) {
+    std::cout << "[flightrec] Clean shutdown complete; live MCAP sealed.\n";
+  } else {
+    std::cerr << "[flightrec] Stopped after the error above; live MCAP sealed.\n";
+  }
   return rc;
 }

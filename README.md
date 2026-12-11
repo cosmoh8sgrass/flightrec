@@ -30,7 +30,7 @@ Four processes run on QNX: a safety controller (`veh_ctrl`), a perception simula
 2. The planner then overflows a heap buffer. **ASan catches it.** Before ASan aborts the process, the planner sends ASan's full report into `/dev/flightrec` (a `FATAL` log plus a `SANITIZER` fault marker).
 3. The planner dies. The QNX kernel delivers **`_PULSE_CODE_DISCONNECT`** to `/dev/flightrec`, which seals `incident_002_crash_ai_planner.mcap`. The ASan report is already inside it.
 4. `veh_ctrl` sees the planner miss its 350 ms deadline and **brakes to a stop**. Nothing else crashes. Its 20 Hz loop records its own wake-up jitter and logging cost through all of this, so the recording shows whether the crash or the seal disturbed it.
-5. On the host, the recording opens in Foxglove or Lichtblick in 3D. The AI post-mortem reads the sealed file and names the memory error, the faulting frame and the time to stop. On QNX, where frames are `module+offset`, it prints the exact `ntox86_64-addr2line` command that resolves them.
+5. On the host, the recording opens in Foxglove or Lichtblick in 3D. The AI post-mortem reads the sealed file and names the memory error, the time to stop and the line that crashed. On QNX, where ASan frames are `module+offset`, it resolves them with `ntox86_64-addr2line` against the host-side build and quotes the faulting source line.
 
 ## Who needs this
 

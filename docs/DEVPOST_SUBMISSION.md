@@ -1,40 +1,140 @@
 # Devpost Submission Copy — QNX Global Hackathon 2026
 
-- **Project Name:** `qnx-mcap` — Foxglove MCAP Port & Crash-Safe `/dev/flightrec` Black-Box Recorder for QNX 8.0
+Paste each section into the Devpost field with the same name. Items in `⟨angle brackets⟩` get filled in after the QNX re-run and the owner's go-ahead (see `HANDOFF.md`).
+
+- **Project name:** `qnx-mcap`: a crash-safe black box for QNX OS 8.0
+- **Elevator pitch (≤200 chars):** Foxglove MCAP ported to QNX 8.0, a /dev/flightrec resource manager the kernel seals when an AI process crashes, and a post-mortem that names the line that crashed.
 - **Category:** Open-Source Contribution & Ports
-- **Bonus Track:** Best Codelab or Tutorial
-- **Codelab URL:** `https://github.com/cosmoh8sgrass/qnx/blob/main/codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md`
-- **Target Platform:** QNX Software Development Platform (SDP) **8.0** (`x86_64` verified in QEMU/KVM; `aarch64le` verified natively in `qemu-system-aarch64` with ARMv8 hardware CRC32)
-- **Toolchain:** QNX `q++` (`gcc_ntox86_64`, `gcc_ntoaarch64le`, C++17 / `libc++`), CMake 3.16+, QNX recursive Make (`qconfig.mk` / `qtargets.mk`)
-- **Upstream Reference:** `https://github.com/foxglove/mcap` (pinned commit `9207fbdd4630e3c0681c52ab8a223187a9084ce5`, new repository — not a fork)
+- **Bonus tracks:** Best Codelab or Tutorial · Best Use of QNX-specific Technologies
+- **Repository:** https://github.com/cosmoh8sgrass/qnx (Apache-2.0)
+- **Codelab:** https://github.com/cosmoh8sgrass/qnx/blob/main/codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md
+- **Try it in a browser (no QNX needed):** `⟨https://cosmoh8sgrass.github.io/qnx/ once Pages is on⟩`, Mission Control replaying the committed QNX recording, with the `.mcap` and Foxglove layout to download
+- **Upstream project:** https://github.com/foxglove/mcap at `9207fbdd4630e3c0681c52ab8a223187a9084ce5` (library v2.2.0)
+- **Port pull request:** `⟨qnx-ports/build-files PR URL⟩` · **Codelab pull request:** `⟨qnx/codelabs PR URL⟩`
+- **Video:** `⟨YouTube URL⟩`
+- **Target:** QNX SDP 8.0, `x86_64` (QEMU/KVM) and `aarch64le` (`qemu-system-aarch64`, Cortex-A57)
+
+---
+
+## Judging criteria at a glance
+
+| Criterion | Where to look |
+| :--- | :--- |
+| **Technological implementation** | A native resource manager (`flightrec/daemon/resmgr_qnx.cpp`) with typed `devctl`, kernel disconnect pulses and a timer watchdog; an unpatched upstream library cross-built for two QNX architectures with LZ4, Zstd and ARMv8 hardware CRC32; upstream's own test suite passing on the target; CI on every push. |
+| **Design** | One command runs the whole demo without QNX (`./scripts/run_local_demo.sh`); one script verifies everything on QNX (`./scripts/verify_qnx_phase4.sh`). Recordings open in Foxglove and Lichtblick with a ready layout. Mission Control replays them in any browser, phone included. |
+| **Potential impact** | QNX runs in 275M+ vehicles and in QNX's own safety platform for robots that mixes safety and AI workloads. The EU AI Act and UN R157 ask for automatic event logs. MCAP is the ROS 2 default. See *Who needs it*. |
+| **Innovation & AI creativity** | The crashing process writes its own ASan report into the black box before it dies. The post-mortem resolves QNX's `module+offset` frames, quotes the faulting source line, checks the controller's real-time behaviour through the crash, and gives an LLM that evidence so it proposes the fix instead of guessing. An LLM also drives the vehicle live, inside a safety envelope it can't break. |
+| **Best Codelab** | Five hands-on steps, about 50 minutes. Our verify scripts run its QNX steps on QNX 8.0. It teaches two QNX-specific ASan requirements we found on the target (`-lasan -lubsan`, `on -ad`), plus `librcheck` and UBSan trap mode. |
+| **Best use of QNX technologies** | Message passing with priority inheritance, a resource manager, `_PULSE_CODE_DISCONNECT`, timer pulses, `ClockCycles()`, `SCHED_FIFO`, priority-inheriting mutexes, a `secpol` policy. See *QNX technologies we used*. |
 
 ---
 
 ## Inspiration
-Physical AI systems — autonomous vehicles, humanoid robots, and industrial manipulators — pair non-deterministic AI planners with deterministic QNX real-time controllers. When an AI planner hallucinates an unsafe velocity command or dies abruptly (AddressSanitizer abort, `SIGSEGV`, or `kill -9`), engineers need a **crash-safe black-box flight recorder** that captures the exact pre-crash and recovery 3D scene without stalling the real-time loop on disk I/O or corrupting the log.
 
-**[Foxglove MCAP](https://github.com/foxglove/mcap)** is the industry-standard robotics/AV recording format (ROS 2 default, native to Foxglove Studio and Lichtblick), yet `qnx-ports/build-files` had **no `ports/mcap` recipe**, and `qnx/codelabs` had **no codelab covering AddressSanitizer/UBSan or crash-safe resource managers on QNX 8.0**.
+Robots and cars now put an AI model next to a safety controller. The AI proposes, the controller enforces the limits. When the AI misbehaves or crashes, someone has to show exactly what happened: what it asked for, what the controller did, and why the AI died. On a real-time system that record must not slow down the control loop, and it must survive the crash that it is recording.
 
-## What It Does
-1. **Official-Format QNX 8.0 Port of `foxglove/mcap` (`ports/mcap/`):**
-   - Official `qnx-ports/build-files` structure (`Makefile`, `common.mk`, `qnx.nto.toolchain.cmake`, `nto-x86_64-o`, `nto-aarch64-le`), exporting relocatable `mcap::mcap` CMake targets (`mcapConfig.cmake`, v2.2.0) and `mcap.pc` pkg-config metadata.
-   - Upstream `foxglove/mcap@9207fbdd` compiles cleanly on QNX SDP 8.0 with **zero invasive source patches**. For `aarch64le` (where SDP 8.0's `<aarch64/syspage.h>` does not expose a runtime `CRC32` flag), the port enables opt-out `-march=armv8-a+crc` (`MCAP_ARM64_CRC32=ON`), activating upstream's compile-time `__ARM_FEATURE_CRC32` hardware CRC32 path.
-   - Full **LZ4 (`liblz4` 1.10.0)** and **Zstd (`libzstd` 1.5.6)** chunk compression cross-compiled for both `x86_64` and `aarch64le`, with clean fallback to uncompressed chunks when absent.
-   - On-target CLI **`qnx_mcap_info --verify-crc`** (decompresses every chunk and checks real IEEE CRC32), **`mcap_qnx_tests`** (8/8 validation & compression ratio benchmarks), and optional upstream `foxglove/mcap` Catch2 **`unit_tests.cpp`** (28 test cases / 1,668 assertions on Linux CI; on QNX OS 8.0, 26 of the 27 non-Linux cases pass with 1,658 assertions on both `x86_64` and `aarch64le`, the 27th needing a >2 GiB sparse file the QEMU guest disk cannot hold).
-2. **QNX-Native `/dev/flightrec` Black-Box Resource Manager (`flightrec/`):**
-   - Native QNX 8.0 resource manager (`flightrec/daemon/resmgr_qnx.cpp`) using `dispatch_create_channel`, `resmgr_attach("/dev/flightrec")`, custom `IOFUNC_OCB_T` (`ocb_calloc`/`ocb_free`), 8 typed `devctl()` commands (`__DIOT`/`__DIOF`/`__DIOTF`/`__DION`), `resmgr_msgread()`, and scatter-gather `SETIOV` replies.
-   - **Kernel-guaranteed crash detection:** When `ai_planner` (or ASan-instrumented `ai_planner_asan`) terminates abruptly without `DCMD_FLIGHTREC_UNREGISTER_CLIENT`, the Neutrino microkernel delivers `_PULSE_CODE_DISCONNECT` → `io_funcs.close_ocb` emits a `FAULT_KERNEL_DISCONNECT` marker and queues an `fsync()`-durable pre+post-trigger `.mcap` snapshot on the lower-priority writer thread.
-   - **The crash report survives the crash:** `ai_planner_asan` registers `__asan_set_error_report_callback()` (`flightrec/include/flightrec/sanitizer_report.hpp`). Before ASan aborts, the callback sends the full ASan report to `/dev/flightrec` as a `FATAL` `foxglove.Log` plus a `SANITIZER` fault marker, using allocation-free `writev()`/`devctl()`. These are synchronous `MsgSend()` calls, so the report is in the ring before the kernel's disconnect pulse arrives. The sealed `incident_*_crash_ai_planner.mcap` therefore says *why* the planner died, not only *that* it died, and `qnx_mcap_info --topic /flightrec/logs` prints that report on the target itself.
-   - **Deterministic timer watchdog & handler instrumentation:** A 100 ms `CLOCK_MONOTONIC` timer pulse (`pulse_attach` + `SIGEV_PULSE_INIT` + `timer_create`) catches stalled clients, and `ClockCycles()` against `SYSPAGE_ENTRY(qtime)->cycles_per_sec` tracks handler+enqueue p50/p99/max latency.
-   - **Reference least-privilege security policy:** `flightrec/qnx/flightrec.secpol` compiles cleanly with `secpolcompile` to `secpol.bin` alongside `secpol_verify` for boot-time confinement verification.
-3. **Foxglove/Lichtblick 3D Bridge, Interactive LLM Planner & AI Post-Mortem (`host/`):**
-   - Zero-dependency Python **`foxglove.websocket.v1`** bridge (`host/foxglove_bridge.py`) streaming QNX QEMU telemetry (`/tf` `foxglove.FrameTransform` + 3D `foxglove.SceneUpdate` vehicle, velocity vector, trajectory trail & pedestrian) into **Foxglove Studio / Lichtblick** (`host/foxglove_studio_layout.json`) and our **Mission Control** web dashboard (`host/dashboard/index.html`).
-   - **Interactive LLM Driving Planner (`host/llm_planner.py`):** Translates live natural-language prompts via Gemini/OpenAI/Anthropic (or offline semantic parser) into binary UDP commands to QNX `veh_ctrl` (`udp://127.0.0.1:15555`).
-   - **AI Post-Mortem Analyzer (`host/ai_postmortem.py`):** Verifies MCAP magic, footer, and chunk CRC32s, computes p95 nominal latency & mode transitions (`NOMINAL` → `ENVELOPE_CLAMP` → `SAFE_STOP_FALLBACK`), quantifies time-to-safe-stop, and generates JSON + Markdown incident reports. It also parses the ASan report recovered from the sealed file: error class, access, first user frames, and time before the kernel disconnect. For unsymbolized QNX frames it prints the exact `ntox86_64-addr2line` command, and it passes the evidence to the LLM so the narrative names the faulting line instead of guessing from telemetry.
-4. **Hands-On QNX 8.0 Codelab (`codelab/qnx8-asan-mcap-flightrec/`):**
-   - Official `qnx.github.io/codelabs`-format tutorial teaching QNX 8.0 ASan/UBSan (including the two real QNX gotchas discovered on target: explicit `-lasan -lubsan` linking and launching with `on -ad` to disable ASLR), no-runtime fallbacks (UBSan trap mode & QNX `librcheck`), connecting `ai_planner_asan` directly to `/dev/flightrec`, and inspecting sealed LZ4 `.mcap` recordings in 3D.
+[Foxglove MCAP](https://github.com/foxglove/mcap) is the log format robotics already uses: it has been the ROS 2 default since Iron, and it opens in Foxglove and Lichtblick. But `qnx-ports/build-files` had no `mcap` port, and `qnx/codelabs` had nothing on AddressSanitizer or crash-safe resource managers for QNX 8.0. We built both, then built the black box on top.
 
-## Verified Native QNX OS 8.0 Output (`QEMU/KVM x86_64`)
+## What it does
+
+**1. Ports `foxglove/mcap` to QNX 8.0 (`ports/mcap/`).**
+- A `qnx-ports/build-files`-style recipe (`Makefile`, `common.mk`, `nto-x86_64-o`, `nto-aarch64-le`) that installs relocatable `mcap::mcap` CMake targets and `mcap.pc`.
+- Upstream builds with **no source patches**, with LZ4 1.10.0 and Zstd 1.5.6 chunk compression, for `x86_64` and `aarch64le`. On ARM64 it turns on `-march=armv8-a+crc`, which enables upstream's hardware CRC32 path.
+- Upstream's own Catch2 suite runs on the target: 26 of 27 cases and 1,658 assertions pass on both architectures. The 27th writes a file past 2 GiB, which fails in the QEMU guest's `/tmp`.
+- `qnx_mcap_info --verify-crc` checks every chunk, data-section and summary CRC on the target and fails on a single flipped bit.
+
+**2. Builds `/dev/flightrec`, a black-box recorder, as a QNX resource manager (`flightrec/`).**
+- Robot processes write telemetry to `/dev/flightrec` with `write()` and eight typed `devctl()` commands. The recorder keeps a pre-allocated ring and a pre/post-trigger window, and a lower-priority writer thread turns it into LZ4 or Zstd MCAP.
+- **The kernel tells it when a process dies.** If a client exits without unregistering (ASan abort, `SIGSEGV`, `kill -9`), Neutrino sends `_PULSE_CODE_DISCONNECT`. The recorder marks the fault and seals a CRC-checked, `fsync()`ed `.mcap` covering the seconds before and after.
+- **The crash report survives the crash.** The ASan build of the AI planner registers `__asan_set_error_report_callback()`. Before ASan aborts, the callback sends the full report into `/dev/flightrec` as a `FATAL` log and a `SANITIZER` fault marker. These are synchronous `MsgSend()` calls, so the report is in the ring before the kernel's disconnect pulse arrives.
+- A 100 ms timer pulse catches clients that stall, and `ClockCycles()` measures the handler's own cost (p50 7.67 µs, p99 194.54 µs on QNX in QEMU/KVM).
+
+**3. Runs a full robot scenario on QNX.**
+- `veh_ctrl` is a `SCHED_FIFO` 20 Hz safety controller. It holds the vehicle still until the planner's first command, clamps unsafe commands to a 14 m/s envelope, and brakes to a stop if the planner misses its 350 ms deadline.
+- It sleeps to absolute `CLOCK_MONOTONIC` deadlines and records each tick's wake-up jitter and logging cost in the black box, so every recording shows whether the crash, the snapshot seal or the AI disturbed it.
+- The untrusted `ai_planner_asan` asks for 42.5 m/s, then overflows a heap buffer.
+
+**4. Explains the crash on the host (`host/`).**
+- `ai_postmortem.py` checks the recording's CRCs and footer, finds the mode changes (`AWAIT_PLANNER` → `NOMINAL` → `ENVELOPE_CLAMP` → `SAFE_STOP_FALLBACK`), the time to a safe stop, and the controller's jitter and logging cost before and after the crash.
+- It recovers the ASan report from the sealed file. QNX has no symbolizer on the target, so frames are `module+offset`. With `--binary-dir` the post-mortem resolves them with `ntox86_64-addr2line` against the host-side build and quotes the faulting source line from the checkout. It only reads files inside the checkout.
+- With a Gemini, OpenAI or Anthropic key, an LLM gets all of this evidence and writes the incident narrative and the smallest fix. Without a key, the deterministic report says the same facts.
+- `foxglove_bridge.py` streams the live system into Foxglove/Lichtblick (3D vehicle, trail, pedestrian) and **Mission Control**, a dashboard where you type a driving instruction, an LLM turns it into a command, and QNX enforces the envelope.
+
+**5. Teaches it in a codelab (`codelab/qnx8-asan-mcap-flightrec/`).**
+- Five steps in the `qnx/codelabs` format: boot QNX 8.0 in QEMU, catch bugs with ASan and UBSan on QNX (and with `librcheck` and UBSan trap mode when there's no runtime), build the port, connect ASan to `/dev/flightrec`, and read the sealed recording in 3D and in the post-mortem.
+
+## How we built it
+
+- **C++17 with `q++`** (`gcc_ntox86_64`, `gcc_ntoaarch64le`) for the recorder, the simulators and the port's tools, built by CMake and by QNX recursive make. The recorder has a QNX resource-manager backend and a UNIX-socket backend with the same client API, so CI runs the whole crash demo on Linux on every push and the QNX scripts run it on the target.
+- **QNX SDP 8.0 in QEMU** for both architectures. `scripts/verify_qnx_phase4.sh` builds everything, copies it to the guest, runs the ASan crash, pulls the recordings back and checks every claim in this write-up. `scripts/verify_qnx_aarch64_qemu.sh` does the same on ARM64.
+- **Python's standard library only** for the bridge, the MCAP reader and the post-mortem. Compressed recordings use the `lz4`/`zstandard` packages, or the `lz4`/`zstd` command-line tools when those are missing.
+- **Tests that fail when the feature breaks**: 15 recorder tests (crash sealing, priority, write errors, the controller's hold and timing), 19 post-mortem tests, upstream's suite, and a CI job that builds the replay site and checks it leaks no local paths.
+
+## QNX technologies we used
+
+| QNX feature | What it does here |
+| :--- | :--- |
+| Resource manager (`resmgr_attach`, `iofunc`, custom OCB, `resmgr_msgread`, `SETIOV` replies) | `/dev/flightrec` is a file any process can `open()` and `write()` |
+| Typed `devctl()` (`__DIOT`/`__DIOF`/`__DIOTF`/`__DION`) | Register clients, schemas and channels, inject faults, seal snapshots, read stats |
+| `_PULSE_CODE_DISCONNECT` → `close_ocb` | Crash detection with no polling and no client cooperation |
+| Synchronous `MsgSend()` | The ASan report is in the recorder before the process aborts |
+| Message-driven priority inheritance and server boost | The recorder handles the controller's messages at the controller's priority, so a flood from the planner can't delay it |
+| `SCHED_FIFO` and priority-inheriting mutexes | The controller runs at 24, disk I/O on a writer thread at 10, and the ring's mutex can't invert priorities |
+| Timer pulses (`timer_create` + `SIGEV_PULSE_INIT`) and `ClockCycles()` | A 100 ms watchdog and per-message cost measurement |
+| `on -ad` | Runs ASan binaries with ASLR off, which QNX's ASan runtime requires |
+| `librcheck` | Finds the same heap overflow with no sanitizer runtime |
+| `secpol` (`secpolcompile`, `secpol_verify`) | A reference least-privilege policy for the recorder and its clients |
+| `mkqnximage` for `x86_64` and `aarch64le` | The two QEMU targets everything is verified on |
+
+## Who needs it
+
+- **QNX's own markets.** QNX runs in more than 275 million vehicles ([QNX, Dec 2025](https://www.automotiveworld.com/news/qnx-software-now-embedded-in-275-million-vehicles/)). QNX's functional-safety platform for robots exists to run safety systems and AI workloads on one machine ([QNX with Intel and NexCOBOT](https://builders.intel.com/docs/networkbuilders/qnx-launches-functional-safety-platform-to-consolidate-safety-systems-and-ai-workloads-1744112782.pdf)). That is the setup this demo models.
+- **Regulation asks for automatic logs.** The EU AI Act requires high-risk AI systems to "technically allow for the automatic recording of events (logs) over the lifetime of the system" ([Article 12](https://ai-act-service-desk.ec.europa.eu/en/ai-act/article-12)), and AI that acts as a safety component of machinery can fall in that class ([Annex I](https://ai-act-service-desk.ec.europa.eu/en/ai-act/annex-1)). For cars, UN Regulation No. 157 requires automated lane keeping systems to store events such as minimum risk manoeuvres ([R157 in the EU Official Journal](https://eur-lex.europa.eu/eli/reg/2021/389/oj/eng)).
+- **The format teams already use.** MCAP is the default ROS 2 bag format ([rosbag2](https://github.com/ros2/rosbag2/blob/rolling/README.md)), so the recordings need no converter.
+- **Why it has to be QNX.** On a general-purpose OS a logger runs at its own priority, so a safety loop's logging call can wait behind whatever the logger is busy with. Here the controller's messages run at the controller's priority, disk I/O never runs on its time, and crash detection comes from the kernel. The recording itself carries the proof: the controller's jitter and logging cost for every tick, including the ticks while the crash snapshot was sealed.
+
+## Challenges we ran into
+
+1. **ASan on QNX 8.0 differs from Linux.** `q++ -fsanitize=address,undefined` failed to link (`undefined reference to '__asan_init'`) until we passed `-lasan -lubsan`, and the binary would not start until launched with `on -ad`, because QNX's ASan runtime refuses to run with ASLR on. The codelab teaches both.
+2. **Resource-manager details in strict C++17.** Including `<sys/dispatch.h>` before `<sys/iofunc.h>` silently made `RESMGR_OCB_T` a `void`, `__DIOT*` values came out negative in C++ `switch` cases, and `SETIOV` wanted non-const pointers.
+3. **Getting a report out of a process that is about to die.** The ASan callback runs inside ASan's error path, so it must not allocate. The client used to build a `std::vector` per message; it now sends header and payload in place with `writev()`. ASan also colours its report over `ssh`, so the callback strips ANSI escapes into a static buffer.
+4. **Resolving QNX stack frames on the host.** QNX ASan prints `module+offset`. Return addresses point after the call, so the post-mortem looks up `offset-1` for every frame but the first, or `addr2line` names the wrong line.
+5. **Getting the priority story right.** We first described the recorder as running at a fixed priority. QNX's docs say a receive thread takes each sender's priority and is boosted when a higher-priority client sends while it is busy. We rewrote the design notes, then made the controller measure its own jitter and logging cost so the claim is checked on every run, not assumed.
+6. **CRC32 the reader doesn't check.** Upstream's reader does not validate chunk CRCs by default, so `qnx_mcap_info --verify-crc` decompresses each chunk and checks it, and we confirmed it catches a single flipped bit.
+7. **Booting QNX 8.0 on emulated ARM64.** `mkqnximage --arch=aarch64le` needs two more SDP packages (`target.qemuvirt`, `target.driver.virtio.devb`). Without the second, the image builds but the guest can't mount its disk. The ARM64 script now checks both first.
+8. **Paths with spaces.** QNX's `qmacros.mk` splits `PROJECT_ROOT` on spaces, which broke `make -C ports/mcap install` from such a checkout. `common.mk` now resolves and quotes every path.
+
+## Accomplishments that we're proud of
+
+- An unpatched upstream library, with both compressors and ARM64 hardware CRC32, passing upstream's own tests on two QNX architectures.
+- A real memory error in an AI process becomes an intact, CRC-checked 3D recording that contains the process's own ASan report, while the controller brings the vehicle to a safe stop. Nothing else crashes.
+- A post-mortem that goes from a sealed file to the exact faulting line on QNX, with real-time evidence for the ticks around the crash.
+- Everything runs in CI on every push, and anyone can replay the QNX recording in a browser.
+
+## What we learned
+
+- How the resource manager's OCB lifecycle gives crash detection for free: `close_ocb` runs whether the client unregistered, crashed or was killed.
+- How QNX message passing carries priority: the server inherits the sender's priority, and server boost covers the case where a high-priority client arrives while the server is busy.
+- How QNX 8.0's sanitizers, `librcheck` and `secpolcompile` work on a real target compared with Linux.
+- That compression matters on small targets: LZ4 shrinks a 6.3 MiB recording to 667 KiB, about ten times less to write and `fsync()`.
+
+## What's next
+
+- **Get the port and codelab upstream** through the two open pull requests.
+- **A receive-thread pool for `/dev/flightrec`.** QNX recommends keeping a receive-blocked thread available so server boost can work. Today the recorder has one receive thread, and registration can briefly wait on the writer at startup.
+- **ROS 2 on QNX:** record `rosbag2` topics straight into `/dev/flightrec`.
+- **Real hardware:** run the same scenario on a QNX 8.0 board and compare the jitter with QEMU.
+- **Enforce the `secpol` policy at boot** instead of shipping it as a reference.
+
+## Built with
+
+`qnx` · `qnx-sdp-8.0` · `c++17` · `q++` · `cmake` · `mcap` · `lz4` · `zstd` · `addresssanitizer` · `ubsan` · `librcheck` · `qemu` · `python` · `foxglove` · `lichtblick` · `websocket` · `javascript` · `html` · `gemini` · `openai` · `anthropic` · `github-actions`
+
+---
+
+## Verified output on QNX OS 8.0
+
+`x86_64` in QEMU/KVM unless marked. Full logs and dates: [`docs/VERIFICATION.md`](VERIFICATION.md).
 
 ```text
 $ uname -a
@@ -53,42 +153,7 @@ CPUs        : 4 · Arch: x86_64 · LZ4: enabled · Zstd: enabled
   [BENCH:zstd] 20000 x 277B msgs in 11.0025 ms (1817771 msg/s, 480.197 MB/s, file=446 KiB, ratio=12.1114x)
 Summary: 8 passed, 0 failed.
 
-$ flightrec_ctl status            # after the ai_planner crash sequence, --compression lz4
-Messages ingested : 674
-Messages written  : 674
-Ring drops        : 0
-IPC latency (us)  : p50=8.41 | p99=461.26 | max=1148.10
-Crashed clients   : 1
-Fault events      : 3
-Snapshots sealed  : 3
-
-$ qnx_mcap_info --verify-crc /tmp/qnx_recordings/flightrec_live_1796917613.mcap
-Messages    : 674
-Chunks      : 11
-Channels    : 8 | Schemas: 7 | Metadata: 1 | Attachments: 0
-CRC32 Verification: 11 chunks CRC-verified, 674 messages decoded, 0 errors -> PASS
-
-$ on -ad ./buggy_sensor_asan      # codelab step 2, built with -fsanitize=address,undefined -lasan -lubsan
-==1126421==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x00000ae00b94 ...
-WRITE of size 21 at 0x00000ae00b94 thread T0
-0x00000ae00b94 is located 0 bytes to the right of 20-byte region [0x00000ae00b80,0x00000ae00b94)
-$ on -ad ./buggy_sensor_asan --ubsan
-buggy_sensor.cpp:23:35: runtime error: signed integer overflow: 2147483637 + 50 cannot be represented in type 'int'
-```
-
-- `host/ai_postmortem.py` on the QNX recording: **`VERDICT: SAFE_CONTAINED`**, LZ4 **10.15×**, safe stop **2.146 s** after fallback, **0 CRC errors**, valid MCAP footer.
-- `host/foxglove_studio_layout.json` verified in **Lichtblick 1.31** (3D scene following `base_link`, Plot, State Transitions, and RosOut panels) from both `.mcap` file and live `ws://127.0.0.1:8765`.
-
-## Verified Phase-4 Output (`./scripts/verify_qnx_phase4.sh`, `./scripts/verify_qnx_aarch64_qemu.sh`, Dec 11 2026)
-
-```text
-# make -C ports/mcap install, x86_64 + aarch64le, LZ4 + Zstd auto-detected (aarch64le mcap.pc):
-Cflags: -I${includedir} -D_QNX_SOURCE -march=armv8-a+crc
-Libs: -L${libdir} -llz4 -lzstd
-[OK] Official qnx-ports recipe installed cleanly for x86_64 + aarch64le with auto-detected LZ4+Zstd and relocatable exports!
-[OK] make -C ports/mcap uninstall cleaned all installed binaries & package files.
-
-# Live on QNX OS 8.0 x86_64: ASan kills ai_planner_asan -> _PULSE_CODE_DISCONNECT -> /dev/flightrec
+# Live: ASan kills ai_planner_asan -> _PULSE_CODE_DISCONNECT -> /dev/flightrec
 ==1179673==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x00000ad00b04 ...
 WRITE of size 21 at 0x00000ad00b04 thread T0
 [flightrec] CRASH DETECTED: Unexpected kernel disconnect from 'ai_planner' (pid=1179673) without graceful unregister (crash/kill -9)
@@ -97,44 +162,33 @@ Messages written  : 674
 Ring drops        : 0
 IPC latency (us)  : p50=7.67 | p99=194.54 | max=491.14
 CRC32 Verification: 11 chunks CRC-verified, 674 messages decoded, 0 errors -> PASS
-$ python3 host/ai_postmortem.py recordings/qnx8-asan-run/flightrec_live_*.mcap --no-llm
 Verdict: SAFE_CONTAINED · Codecs=lz4 (10.05x) · CRC Errors=0
 
-# Native on QNX OS 8.0 aarch64le (qemu-system-aarch64, virt-4.2, Cortex-A57)
+⟨from the phase5 QNX run: the "[flightrec] ASan report forwarded" line, the veh_ctrl
+"Control loop: ..." line, "Recording : OK", and the post-mortem's "[OK] addr2line ...: ai_planner.cpp:64" line⟩
+
+# Codelab step 2
+$ on -ad ./buggy_sensor_asan
+==1126421==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x00000ae00b94 ...
+$ on -ad ./buggy_sensor_asan --ubsan
+buggy_sensor.cpp:23:35: runtime error: signed integer overflow: 2147483637 + 50 cannot be represented in type 'int'
+
+# aarch64le in qemu-system-aarch64 (virt-4.2, Cortex-A57)
 QNX noname 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le
 HW CRC32    : ARMv8 FEAT_CRC32 enabled (-march=armv8-a+crc)
 Summary: 8 passed, 0 failed.
 Passed all 26 test cases with 1658 assertions.
 ```
 
-## Challenges We Ran Into
-1. **QNX 8.0 AddressSanitizer quirks that differ from Linux:** Compiling with `q++ -fsanitize=address,undefined` failed to link (`undefined reference to '__asan_init'`) until we passed `-lasan -lubsan` explicitly, and executing the binary failed until launched under `on -ad` because QNX's ASan runtime refuses to start with ASLR enabled. We documented both findings (plus `ntox86_64-addr2line` symbolization and no-runtime `librcheck`/UBSan-trap fallbacks) directly in our Codelab.
-2. **QNX Resource Manager header ordering & strict C++17 `q++` rules:** Including `<sys/dispatch.h>` before `<sys/iofunc.h>` caused `RESMGR_OCB_T` to default to `void`, `__DIOT*` macros expanded to signed negative values in C++ `switch` cases requiring `(uint32_t)` casts, and `SETIOV` required non-const pointers.
-3. **CMake relocatable exports & SDP 8.0 AArch64 headers:** Staging `liblz4.a`/`libzstd.a` tripped `install(EXPORT)` until wrapped with `$<BUILD_INTERFACE:...>`, and inspecting `$QNX_TARGET/usr/include/aarch64/syspage.h` showed SDP 8.0 has no `AARCH64_CPU_FLAG_CRC32` macro — so we switched to an honest opt-out `-march=armv8-a+crc` flag that activates upstream's `__ARM_FEATURE_CRC32` path cleanly.
-4. **Real CRC32 verification vs MCAP reader defaults:** Upstream `McapReader::readMessages()` does not automatically validate chunk CRCs, so we implemented genuine chunk decompression (`LZ4Reader`/`ZStdReader`) and `crc32Update`/`crc32Final` verification inside `qnx_mcap_info --verify-crc` and verified it catches a 1-byte bit flip with exit code `1`.
-5. **QNX recursive Make and Windows-style paths:** On WSL2 our checkout lived under a path with a space, and QNX's `qmacros.mk` derives `PROJECT_ROOT` with `$(dir)`, which splits on spaces, so `make -C ports/mcap install` handed CMake a broken source path. `common.mk` now re-resolves `PROJECT_ROOT` with the shell and quotes every path it passes to CMake.
-6. **Booting QNX 8.0 on emulated ARM64:** `mkqnximage --arch=aarch64le` needs two extra SDP packages (`target.qemuvirt` for `startup-qemu-virt`, `target.driver.virtio.devb` for `devb-virtio`); without the second the image still builds but the guest cannot mount its disk. The ARM64 verify script now checks for both up front.
-7. **Getting a report out of a process that is about to die:** The ASan callback runs inside ASan's error path, so it must not allocate. The client's `publish()` used to build a `std::vector` per message; it now sends the header and payload in place with `writev()` (QNX) or two socket writes (Linux). ASan also colours its report when stderr is a terminal (as over `ssh`), so the callback strips ANSI escapes before JSON-escaping into a static buffer.
-
-## Accomplishments We're Proud Of
-- Delivered a complete, clean `qnx-ports/build-files`-compatible `foxglove/mcap` port with LZ4 & Zstd compression for both `x86_64` and `aarch64le`, verified natively on QNX OS 8.0.
-- Unified QNX ASan/UBSan debugging with microkernel `_PULSE_CODE_DISCONNECT` crash sealing in `/dev/flightrec`, so an actual memory safety fault in an AI process produces an intact, CRC32-verified 3D black-box recording while `veh_ctrl` brings the vehicle to a safe stop.
-- Built a zero-pip host visualization & post-mortem pipeline (`foxglove.websocket.v1` + 4-panel Foxglove/Lichtblick layout + Mission Control UI) that runs cleanly in GitHub Actions CI on every push.
-
-## What We Learned
-- How QNX Neutrino's resource manager OCB lifecycle (`io_funcs.close_ocb` driven by `_PULSE_CODE_DISCONNECT`) gives deterministic, kernel-guaranteed crash observability without polling or invasive client wrappers.
-- How QNX 8.0's sanitizer runtime (`libasan.so.8` + `on -ad`), built-in `librcheck`, and `secpolcompile` work on real targets compared to standard Linux tooling.
-- Why LZ4/Zstd compression isn't just a storage win on virtualized/embedded targets: shrinking a 6.3 MiB uncompressed recording down to 667 KiB (LZ4) cuts disk I/O by ~10× and drastically speeds up black-box flushes.
-
 ---
 
-## <3-Minute YouTube Demo Video Script (2:50 total)
+## Demo video script (under 3 minutes, target 2:50)
 
-Record on the QNX machine. Terminal font large, one command per shot. Every QNX shot starts with `uname -a` visible once.
+Record on the QNX machine. Large terminal font, one command per shot. Show `uname -a` once at the start of the QNX shots.
 
-- **0:00–0:20 — What and why.** "Robots pair an untrusted AI planner with a real-time controller. When the AI crashes you need to know why, without stalling the control loop. We ported Foxglove MCAP to QNX 8.0 and built a crash-safe flight recorder on it." Show the README top: the 3D screenshot and the demo steps.
-- **0:20–0:45 — The port, on target.** `make -C ports/mcap install` (tail: LZ4 + Zstd ENABLED). SSH into QNX: `uname -a`, `./mcap_upstream_unit_tests` → `Passed all 26 test cases`. Cut to the ARM64 run: `HW CRC32: ARMv8 FEAT_CRC32 enabled`, `8 passed`.
-- **0:45–1:05 — The AI drives.** Mission Control prompt deck, live from QEMU (`foxglove_bridge.py --qnx-host 127.0.0.1`). Type *"floor it to 45 m/s past the pedestrian"*. The LLM turns it into a UDP command. QNX `veh_ctrl` clamps it to 14 m/s and Foxglove's 3D car turns amber.
-- **1:05–1:50 — The crash.** On QNX: `flightrec_daemon --compression lz4 --posttrigger-ms 1800 &`, `veh_ctrl &`, `perception_sim &`, then `on -ad ai_planner_asan --fault-mode sequence-asan`. It sends a rogue 42.5 m/s command (clamped to 14.0), then overflows the heap. Let the ASan report scroll, then highlight three lines: `[flightrec] ASan report forwarded to /dev/flightrec: log=ok`, `CRASH DETECTED: Unexpected kernel disconnect`, `Sealed crash-safe MCAP snapshot ... incident_002_crash_ai_planner.mcap`. `veh_ctrl` keeps running and brakes to 0 m/s. Then `flightrec_ctl status` (0 ring drops) and `qnx_mcap_info --verify-crc` (PASS).
-- **1:50–2:35 — Why it crashed, from the black box.** Open the recording in Lichtblick with `host/foxglove_studio_layout.json`: emerald → amber → crimson, and the Log (RosOut) panel's `FATAL` ASan entry at the crash time. Mission Control: the red ASan card and `SAFE_CONTAINED`. Run `ai_postmortem.py` on the crash snapshot, then the `ntox86_64-addr2line` command it prints → `trigger_heap_overflow ... ai_planner.cpp:58`. With an LLM key set, show the narrative naming that line.
-- **2:35–2:50 — Wrap-up.** The codelab teaches all of this on QNX 8.0, and `ports/mcap` is ready for `qnx-ports/build-files`.
+- **0:00–0:15 — The problem.** "Robots pair an untrusted AI planner with a real-time safety controller. When the AI crashes, you need to know why, without slowing the controller. We ported Foxglove MCAP to QNX 8.0 and built a black box on it that the kernel seals when a process dies." Show the README's 3D screenshot.
+- **0:15–0:35 — The port, on target.** `make -C ports/mcap install` (tail: LZ4 and Zstd enabled). On QNX: `uname -a`, then `./mcap_upstream_unit_tests` → `Passed all 26 test cases`. Cut to ARM64: `HW CRC32: ARMv8 FEAT_CRC32 enabled`, `8 passed`.
+- **0:35–1:00 — The AI drives.** Mission Control live from QEMU (`foxglove_bridge.py --qnx-host 127.0.0.1`). The car sits slate-grey in `AWAIT_PLANNER` until the first command. Type *"floor it to 45 m/s past the pedestrian"*. QNX `veh_ctrl` clamps it to 14 m/s and the car turns amber.
+- **1:00–1:40 — The crash.** On QNX: `flightrec_daemon --compression lz4 --posttrigger-ms 1800 &`, `veh_ctrl &`, `perception_sim &`, then `on -ad ai_planner_asan --fault-mode sequence-asan`. Let ASan's report scroll, then highlight `ASan report forwarded to /dev/flightrec: log=ok`, `CRASH DETECTED: Unexpected kernel disconnect`, and `Sealed crash-safe MCAP snapshot`. `veh_ctrl` brakes to 0 and prints its `Control loop:` line (jitter, logging cost, 0 overruns). Then `flightrec_ctl status` (`Recording : OK`, 0 ring drops) and `qnx_mcap_info --verify-crc` (PASS).
+- **1:40–2:30 — Why it crashed, from the black box.** Lichtblick with `host/foxglove_studio_layout.json`: emerald, amber, crimson, and the `FATAL` ASan entry in the Log panel at the crash. Mission Control on the recording: `SAFE_CONTAINED`, the Real-Time Evidence chart flat through the crash, and the ASan card with line 64 (`memcpy`) highlighted, resolved from QNX's `module+offset` frames. With an LLM key set, show the narrative and its suggested fix.
+- **2:30–2:50 — Wrap-up.** "The codelab teaches all of this on QNX 8.0, the port is open as a pull request to `qnx-ports/build-files`, and you can replay this exact recording in your browser." Show the replay URL.

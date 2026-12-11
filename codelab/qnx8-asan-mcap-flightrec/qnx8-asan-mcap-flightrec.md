@@ -419,8 +419,20 @@ CRASH_MCAP="$(ls recordings/qnx8-run/incident_*_crash_ai_planner.mcap | head -n 
 python3 host/ai_postmortem.py "$CRASH_MCAP" --no-llm | sed -n '/AddressSanitizer Report Recovered/,/^```$/p'
 # - **Symbolize on the host:** `ntox86_64-addr2line -Cfpe ai_planner_asan 0x... 0x...`
 ntox86_64-addr2line -Cfpe build-qnx-x86_64/ai_planner_asan <offsets from the line above>
-# trigger_heap_overflow(char const*) at .../flightrec/sim/ai_planner.cpp:58
+# trigger_heap_overflow(char const*) at .../flightrec/sim/ai_planner.cpp:64
 ```
+
+Once you have seen how it works, let the post-mortem run that command for you. Point `--binary-dir` at the host-side build of the crashed binary. It resolves the frames, then quotes the faulting lines from your checkout:
+
+```bash
+python3 host/ai_postmortem.py "$CRASH_MCAP" --no-llm --binary-dir build-qnx-x86_64 \
+  --md-out recordings/qnx8-run/crash_report.md > /dev/null
+sed -n '/Faulting code/,/^```$/p' recordings/qnx8-run/crash_report.md
+# **Faulting code** (`flightrec/sim/ai_planner.cpp`, in `trigger_heap_overflow`):
+# >   64    std::memcpy(const_cast<char*>(pkt->label), const_cast<const char*>(src), len);
+```
+
+It only reads files inside the checkout (`--source-root`, default the repo root), so a forged path in a recording can't make it print anything else.
 
 With an LLM key set (`GEMINI_API_KEY`, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`) and without `--no-llm`, the same evidence goes into the prompt, so the narrative names the faulting line and the fix instead of guessing from telemetry.
 

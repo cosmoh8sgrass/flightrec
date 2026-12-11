@@ -58,6 +58,20 @@ int main(int argc, char** argv) {
   }
 
   const std::string cmd = argv[idx++];
+  if (cmd == "-h" || cmd == "--help") {
+    print_usage(argv[0]);
+    return EXIT_SUCCESS;
+  }
+  // Check the command line before connecting, so a typo is reported as a typo
+  // rather than as "Failed to connect" when no daemon is running.
+  const bool known = cmd == "status" || cmd == "watch" || cmd == "seal" || cmd == "fault";
+  if (!known || (cmd == "fault" && idx + 1 >= argc)) {
+    std::cerr << "[flightrec-ctl] " << (known ? "fault needs <source> <reason>" : "Unknown command: " + cmd)
+              << "\n";
+    print_usage(argv[0]);
+    return 2;
+  }
+
   flightrec::Client client;
   if (!client.connect(device_path)) {
     std::cerr << "[flightrec-ctl] Failed to connect to /dev/flightrec\n";
@@ -119,25 +133,24 @@ int main(int argc, char** argv) {
       std::cerr << "[flightrec-ctl] DCMD_FLIGHTREC_SEAL_SNAPSHOT failed\n";
       return EXIT_FAILURE;
     }
+    // The daemon replies with an empty path when it could not write the snapshot.
+    if (snap.empty()) {
+      std::cerr << "[flightrec-ctl] The daemon could not write the snapshot (see its log)\n";
+      return EXIT_FAILURE;
+    }
     std::cout << "Sealed crash-safe snapshot: " << snap << "\n";
     return EXIT_SUCCESS;
   }
 
-  if (cmd == "fault") {
-    if (idx + 1 >= argc) {
-      print_usage(argv[0]);
-      return EXIT_FAILURE;
-    }
-    std::string source = argv[idx];
-    std::string reason = argv[idx + 1];
-    if (!client.inject_fault(FLIGHTREC_FAULT_MANUAL_TRIGGER, 3, source, reason, true)) {
-      std::cerr << "[flightrec-ctl] DCMD_FLIGHTREC_INJECT_FAULT failed\n";
-      return EXIT_FAILURE;
-    }
-    std::cout << "Injected fault marker and sealed snapshot for source=" << source << "\n";
-    return EXIT_SUCCESS;
+  // cmd == "fault"
+  std::string source = argv[idx];
+  std::string reason = argv[idx + 1];
+  if (!client.inject_fault(FLIGHTREC_FAULT_MANUAL_TRIGGER, 3, source, reason, true)) {
+    std::cerr << "[flightrec-ctl] DCMD_FLIGHTREC_INJECT_FAULT failed\n";
+    return EXIT_FAILURE;
   }
-
-  print_usage(argv[0]);
-  return EXIT_FAILURE;
+  // The daemon seals on its writer thread, after --posttrigger-ms.
+  std::cout << "Injected fault marker for source=" << source
+            << "; the daemon will seal a snapshot (see `status` for its path)\n";
+  return EXIT_SUCCESS;
 }

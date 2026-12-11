@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -132,6 +133,12 @@ void handle_client_session(int cfd, FlightRecEngine& engine, std::atomic<bool>& 
     } else if (frame.op == FLIGHTREC_POSIX_OP_DEVCTL) {
       switch (frame.cmd) {
         case DCMD_FLIGHTREC_REGISTER_CLIENT: {
+          // As on QNX (resmgr_qnx.cpp): a second registration would orphan the first
+          // record, whose heartbeat deadline would then fire a false watchdog fault.
+          if (client_id != 0) {
+            send_reply(cfd, EALREADY, nullptr, 0);
+            break;
+          }
           if (payload_buf.size() < sizeof(flightrec_reg_client_t)) {
             send_reply(cfd, EINVAL, nullptr, 0);
             break;
@@ -213,6 +220,9 @@ void handle_client_session(int cfd, FlightRecEngine& engine, std::atomic<bool>& 
           send_reply(cfd, ENOTTY, nullptr, 0);
           break;
       }
+    } else {
+      // Every request gets a reply; without one the client blocks forever.
+      send_reply(cfd, EINVAL, nullptr, 0);
     }
   }
 
@@ -232,6 +242,31 @@ int run_flightrec_server(FlightRecEngine& engine,
   const std::string sock_path =
       device_path.empty() ? FLIGHTREC_POSIX_SOCK_PATH : device_path;
 
+  struct sockaddr_un addr {};
+  addr.sun_family = AF_UNIX;
+  if (sock_path.size() >= sizeof(addr.sun_path)) {
+    // strncpy would bind a truncated path that no client asks for.
+    std::cerr << "[flightrec] Socket path is longer than " << sizeof(addr.sun_path) - 1
+              << " bytes: " << sock_path << "\n";
+    return EXIT_FAILURE;
+  }
+  std::strncpy(addr.sun_path, sock_path.c_str(), sizeof(addr.sun_path) - 1);
+
+  // Unlinking a live socket would silently take over another daemon's clients.
+  {
+    int probe = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (probe >= 0) {
+      const bool live =
+          ::connect(probe, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0;
+      ::close(probe);
+      if (live) {
+        std::cerr << "[flightrec] Another flightrec_daemon is already serving " << sock_path
+                  << "; stop it or pass a different --device\n";
+        return EXIT_FAILURE;
+      }
+    }
+  }
+
   ::unlink(sock_path.c_str());
   int lfd = ::socket(AF_UNIX, SOCK_STREAM, 0);
   if (lfd < 0) {
@@ -239,9 +274,6 @@ int run_flightrec_server(FlightRecEngine& engine,
     return EXIT_FAILURE;
   }
 
-  struct sockaddr_un addr {};
-  addr.sun_family = AF_UNIX;
-  std::strncpy(addr.sun_path, sock_path.c_str(), sizeof(addr.sun_path) - 1);
   if (::bind(lfd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0 ||
       ::listen(lfd, 16) < 0) {
     std::perror("[flightrec] bind/listen");
@@ -260,22 +292,42 @@ int run_flightrec_server(FlightRecEngine& engine,
     }
   });
 
-  std::vector<std::thread> workers;
+  // Finished sessions are joined as we go: an unjoined thread keeps its whole stack,
+  // so every `flightrec_ctl status` used to leak one for the life of the daemon.
+  struct Worker {
+    std::thread thread;
+    std::shared_ptr<std::atomic<bool>> done;
+  };
+  std::vector<Worker> workers;
+  auto reap = [&workers]() {
+    for (auto it = workers.begin(); it != workers.end();) {
+      if (it->done->load(std::memory_order_acquire)) {
+        it->thread.join();
+        it = workers.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  };
   while (!stop_flag.load(std::memory_order_acquire)) {
+    reap();
     struct pollfd pfd { lfd, POLLIN, 0 };
     int rc = ::poll(&pfd, 1, 100);
     if (rc <= 0) continue;
     int cfd = ::accept(lfd, nullptr, nullptr);
     if (cfd < 0) continue;
-    workers.emplace_back([cfd, &engine, &stop_flag]() {
-      handle_client_session(cfd, engine, stop_flag);
-    });
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    workers.push_back(Worker{std::thread([cfd, &engine, &stop_flag, done]() {
+                               handle_client_session(cfd, engine, stop_flag);
+                               done->store(true, std::memory_order_release);
+                             }),
+                             done});
   }
 
   ::close(lfd);
   ::unlink(sock_path.c_str());
-  for (auto& t : workers) {
-    if (t.joinable()) t.join();
+  for (auto& w : workers) {
+    if (w.thread.joinable()) w.thread.join();
   }
   if (wd_thread.joinable()) wd_thread.join();
   return EXIT_SUCCESS;

@@ -49,6 +49,11 @@ constexpr double kMaxAccelMps2 = 4.5;
 constexpr double kMaxDecelMps2 = 6.5;
 constexpr double kAiDeadlineMs = 350.0;
 
+void print_usage(const char* prog) {
+  std::cerr << "Usage: " << prog
+            << " [--device <path>] [--udp-port <port>] [--rt-prio <prio>] [--duration-ms <ms>]\n";
+}
+
 uint64_t steady_ms() {
   using namespace std::chrono;
   return static_cast<uint64_t>(
@@ -70,6 +75,12 @@ int main(int argc, char** argv) {
     else if (a == "--udp-port" && i + 1 < argc) udp_port = std::atoi(argv[++i]);
     else if (a == "--rt-prio" && i + 1 < argc) rt_prio = std::atoi(argv[++i]);
     else if (a == "--duration-ms" && i + 1 < argc) duration_ms = std::atoi(argv[++i]);
+    else if (a == "-h" || a == "--help") { print_usage(argv[0]); return EXIT_SUCCESS; }
+    else {
+      std::cerr << "[veh_ctrl] Unknown option or missing value: " << a << "\n";
+      print_usage(argv[0]);
+      return 2;
+    }
   }
 
   std::signal(SIGINT, on_sig);
@@ -93,7 +104,10 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  client.register_client("veh_ctrl", FLIGHTREC_CRIT_SAFETY_CTRL, 2000);
+  if (!client.register_client("veh_ctrl", FLIGHTREC_CRIT_SAFETY_CTRL, 2000)) {
+    std::cerr << "[veh_ctrl] /dev/flightrec rejected the client registration\n";
+    return EXIT_FAILURE;
+  }
   uint16_t tf_schema = client.register_schema(
       flightrec::schemas::kFoxgloveFrameTransformName, "jsonschema",
       flightrec::schemas::kFoxgloveFrameTransformJson);
@@ -111,11 +125,19 @@ int main(int argc, char** argv) {
   uint16_t ch_pose = client.register_channel("/vehicle/pose", "json", pose_schema);
   uint16_t ch_scene = client.register_channel("/scene/ego", "json", scene_schema);
   uint16_t ch_telem = client.register_channel("/vehicle/telemetry", "json", telem_schema);
+  if (ch_tf == 0 || ch_pose == 0 || ch_scene == 0 || ch_telem == 0) {
+    std::cerr << "[veh_ctrl] Could not register its channels with /dev/flightrec\n";
+    return EXIT_FAILURE;
+  }
 
-  // Non-blocking UDP socket receiving commands from untrusted ai_planner
+  // Non-blocking UDP socket receiving commands from untrusted ai_planner.
+  // No SO_REUSEADDR: on Linux it lets a second controller bind the same port and
+  // take part of the commands; a taken port must be a startup error instead.
   int ufd = ::socket(AF_INET, SOCK_DGRAM, 0);
-  int opt = 1;
-  ::setsockopt(ufd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+  if (ufd < 0) {
+    std::perror("[veh_ctrl] UDP socket");
+    return EXIT_FAILURE;
+  }
   int flags = ::fcntl(ufd, F_GETFL, 0);
   ::fcntl(ufd, F_SETFL, flags | O_NONBLOCK);
   struct sockaddr_in addr {};

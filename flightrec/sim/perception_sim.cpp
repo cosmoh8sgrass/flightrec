@@ -28,6 +28,12 @@ int main(int argc, char** argv) {
     std::string a = argv[i];
     if (a == "--device" && i + 1 < argc) device_path = argv[++i];
     else if (a == "--duration-ms" && i + 1 < argc) duration_ms = std::atoi(argv[++i]);
+    else {
+      const bool help = a == "-h" || a == "--help";
+      if (!help) std::cerr << "[perception_sim] Unknown option or missing value: " << a << "\n";
+      std::cerr << "Usage: " << argv[0] << " [--device <path>] [--duration-ms <ms>]\n";
+      return help ? EXIT_SUCCESS : 2;
+    }
   }
 
   std::signal(SIGINT, on_sig);
@@ -43,11 +49,18 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  client.register_client("perception_sim", FLIGHTREC_CRIT_SENSOR, 2500);
+  if (!client.register_client("perception_sim", FLIGHTREC_CRIT_SENSOR, 2500)) {
+    std::cerr << "[perception_sim] /dev/flightrec rejected the client registration\n";
+    return EXIT_FAILURE;
+  }
   uint16_t scene_schema = client.register_schema(
       flightrec::schemas::kFoxgloveSceneUpdateName, "jsonschema",
       flightrec::schemas::kFoxgloveSceneUpdateJson);
   uint16_t ch_obs = client.register_channel("/scene/obstacles", "json", scene_schema);
+  if (ch_obs == 0) {
+    std::cerr << "[perception_sim] Could not register /scene/obstacles with /dev/flightrec\n";
+    return EXIT_FAILURE;
+  }
 
   const auto start = std::chrono::steady_clock::now();
   uint32_t seq = 0;

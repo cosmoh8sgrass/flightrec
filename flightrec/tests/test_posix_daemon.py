@@ -1,0 +1,392 @@
+"""Drives the Linux build of flightrec_daemon, flightrec_ctl and the simulators.
+
+The daemon speaks the /dev/flightrec protocol over a UNIX socket on Linux
+(transport_posix.cpp); these tests talk to it directly with that framing.
+
+    FLIGHTREC_BUILD_DIR=build-ci python3 -m unittest -v flightrec/tests/test_posix_daemon.py
+"""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import resource
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "host"))
+from mcap_reader_pure import read_mcap_file  # noqa: E402
+
+BUILD_DIR = os.environ.get("FLIGHTREC_BUILD_DIR", "")
+
+MAGIC = 0x46524543
+OP_DEVCTL, OP_WRITE, OP_READ = 1, 2, 3
+DCMD_REGISTER_CLIENT = 0x4601
+DCMD_REGISTER_SCHEMA = 0x4603
+DCMD_REGISTER_CHANNEL = 0x4604
+DCMD_SEAL_SNAPSHOT = 0x4606
+DCMD_GET_STATS = 0x4607
+
+# protocol.h layouts (little-endian, no padding)
+REG_CLIENT = struct.Struct("<64sIIiI")
+REG_SCHEMA = struct.Struct("<64s32sIHH4096s")
+REG_CHANNEL = struct.Struct("<96s32sHH")
+MSG_HDR = struct.Struct("<IHHIIQ")
+SEAL_REQ = struct.Struct("<128s256s")
+STATS = struct.Struct("<12Q256s256s")
+STATS_FIELDS = ("messages_ingested", "messages_written", "bytes_written", "ring_drops",
+                "active_clients", "crashed_clients", "fault_events", "snapshots_sealed")
+
+
+def binary(name: str) -> str:
+    path = Path(BUILD_DIR) / name
+    if not path.is_file():
+        raise AssertionError(f"{path} not found; build the repo into FLIGHTREC_BUILD_DIR first")
+    return str(path)
+
+
+def free_port(kind: int = socket.SOCK_STREAM) -> int:
+    with socket.socket(socket.AF_INET, kind) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def cstr(raw: bytes) -> str:
+    return raw.split(b"\0", 1)[0].decode()
+
+
+class Conn:
+    """One /dev/flightrec client connection, as flightrec/include/flightrec/client.hpp makes."""
+
+    def __init__(self, sock_path: Path, timeout: float = 3.0) -> None:
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.settimeout(timeout)
+        self.s.connect(str(sock_path))
+
+    def close(self) -> None:
+        self.s.close()
+
+    def _recv(self, n: int) -> bytes:
+        buf = b""
+        while len(buf) < n:
+            chunk = self.s.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("daemon closed the connection")
+            buf += chunk
+        return buf
+
+    def request(self, op: int, cmd: int, payload: bytes = b"") -> Tuple[int, bytes]:
+        self.s.sendall(struct.pack("<4I", MAGIC, op, cmd, len(payload)) + payload)
+        status, n = struct.unpack("<iI", self._recv(8))
+        return status, self._recv(n) if n else b""
+
+    def register(self, name: str, timeout_ms: int = 0) -> int:
+        status, _ = self.request(OP_DEVCTL, DCMD_REGISTER_CLIENT,
+                                 REG_CLIENT.pack(name.encode(), 1, timeout_ms, os.getpid(), 0))
+        return status
+
+    def channel(self, topic: str) -> int:
+        status, body = self.request(
+            OP_DEVCTL, DCMD_REGISTER_SCHEMA,
+            REG_SCHEMA.pack(b"test.Json", b"jsonschema", 2, 0, 0, b"{}"))
+        assert status == 0, status
+        schema_id = REG_SCHEMA.unpack(body)[3]
+        status, body = self.request(OP_DEVCTL, DCMD_REGISTER_CHANNEL,
+                                    REG_CHANNEL.pack(topic.encode(), b"json", schema_id, 0))
+        assert status == 0, status
+        return REG_CHANNEL.unpack(body)[3]
+
+    def publish(self, channel_id: int, seq: int, data: bytes) -> int:
+        hdr = MSG_HDR.pack(MAGIC, 1, channel_id, seq, len(data), 0)
+        status, _ = self.request(OP_WRITE, 0, hdr + data)
+        return status
+
+    def seal(self, reason: str) -> Tuple[int, str]:
+        status, body = self.request(OP_DEVCTL, DCMD_SEAL_SNAPSHOT,
+                                    SEAL_REQ.pack(reason.encode(), b""))
+        return status, cstr(SEAL_REQ.unpack(body)[1]) if body else ""
+
+    def stats(self) -> dict:
+        status, body = self.request(OP_DEVCTL, DCMD_GET_STATS, bytes(STATS.size))
+        assert status == 0, status
+        return dict(zip(STATS_FIELDS, STATS.unpack(body)))
+
+    def status_json(self) -> dict:
+        status, body = self.request(OP_READ, 0)
+        assert status == 0, status
+        return json.loads(body)
+
+
+class Daemon:
+    def __init__(self, tmp: Path, *extra: str, sock: Optional[Path] = None,
+                 out: Optional[Path] = None, preexec=None) -> None:
+        self.sock = sock or tmp / "fr.sock"
+        self.out = out or tmp / "out"
+        self.log_path = tmp / f"daemon_{time.monotonic_ns()}.log"
+        self._log = open(self.log_path, "w+")
+        self.proc = subprocess.Popen(
+            [binary("flightrec_daemon"), "--out-dir", str(self.out), "--device", str(self.sock),
+             "--live-port", "0", *extra],
+            stdout=self._log, stderr=subprocess.STDOUT, preexec_fn=preexec)
+
+    def wait_ready(self) -> "Daemon":
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                raise AssertionError(f"daemon exited with {self.proc.returncode}:\n{self.text()}")
+            if self.sock.exists():
+                try:
+                    Conn(self.sock).close()
+                    return self
+                except OSError:
+                    pass
+            time.sleep(0.05)
+        raise AssertionError(f"daemon never served {self.sock}:\n{self.text()}")
+
+    def exit_code_within(self, seconds: float) -> Optional[int]:
+        try:
+            return self.proc.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def stop(self) -> int:
+        if self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGINT)
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        self._log.close()
+        return self.proc.returncode
+
+    def text(self) -> str:
+        return self.log_path.read_text(errors="replace")
+
+
+def run(args: List[str], timeout: float = 10) -> subprocess.CompletedProcess:
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+
+
+@unittest.skipUnless(BUILD_DIR and sys.platform.startswith("linux"),
+                     "set FLIGHTREC_BUILD_DIR to a Linux build directory")
+class PosixDaemonTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="frd_"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.daemons: List[Daemon] = []
+        self.addCleanup(lambda: [d.stop() for d in self.daemons])
+
+    def start(self, *extra: str, **kw) -> Daemon:
+        d = Daemon(self.tmp, *extra, **kw)
+        self.daemons.append(d)
+        return d
+
+    def test_second_daemon_refuses_a_live_socket(self) -> None:
+        first = self.start().wait_ready()
+        second = self.start(out=self.tmp / "out2")
+        rc = second.exit_code_within(5)
+        self.assertIsNotNone(rc, "second daemon took over the first one's socket")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("already serving", second.text())
+        conn = Conn(first.sock)
+        self.assertEqual(conn.status_json()["device"], "/dev/flightrec")
+        conn.close()
+        self.assertEqual(first.stop(), 0)
+
+    def test_socket_path_longer_than_sun_path_is_rejected(self) -> None:
+        d = self.start(sock=self.tmp / ("s" * 120))
+        self.assertEqual(d.exit_code_within(5), 1, d.text())
+        self.assertIn("longer than", d.text())
+
+    def test_unknown_request_gets_a_reply(self) -> None:
+        conn = Conn(self.start().wait_ready().sock)
+        status, _ = conn.request(9, 0)  # not DEVCTL/WRITE/READ: used to get no reply at all
+        self.assertEqual(status, errno.EINVAL)
+        conn.close()
+
+    def test_second_registration_on_one_connection_is_refused(self) -> None:
+        conn = Conn(self.start().wait_ready().sock)
+        self.assertEqual(conn.register("first"), 0)
+        self.assertEqual(conn.register("second"), errno.EALREADY)
+        self.assertEqual(conn.stats()["active_clients"], 1)
+        conn.close()
+
+    def test_finished_sessions_are_joined(self) -> None:
+        d = self.start().wait_ready()
+
+        def vm_kib() -> int:
+            for line in Path(f"/proc/{d.proc.pid}/status").read_text().splitlines():
+                if line.startswith("VmSize:"):
+                    return int(line.split()[1])
+            raise AssertionError("no VmSize")
+
+        def sessions(n: int) -> None:
+            for _ in range(n):
+                conn = Conn(d.sock)
+                conn.status_json()
+                conn.close()
+            time.sleep(0.5)
+
+        sessions(20)  # warm up glibc's per-thread arena and stack cache
+        before = vm_kib()
+        sessions(100)
+        # An unjoined thread keeps its stack (8 MiB by default): 100 of them is ~800 MiB.
+        self.assertLess(vm_kib() - before, 128 * 1024)
+
+    def test_restarted_daemon_keeps_earlier_recordings(self) -> None:
+        first = self.start().wait_ready()
+        conn = Conn(first.sock)
+        ch = conn.channel("/test")
+        self.assertEqual(conn.publish(ch, 0, b'{"n":1}'), 0)
+        status, snap1 = conn.seal("manual")
+        conn.close()
+        self.assertEqual(status, 0)
+        self.assertEqual(first.stop(), 0)
+        live1 = sorted(first.out.glob("flightrec_live_*.mcap"))
+        self.assertEqual(len(live1), 1)
+        before = {p: p.read_bytes() for p in (Path(snap1), live1[0])}
+
+        second = self.start().wait_ready()  # same --out-dir, usually within the same second
+        conn = Conn(second.sock)
+        status, snap2 = conn.seal("manual")
+        conn.close()
+        self.assertEqual(status, 0)
+        self.assertEqual(second.stop(), 0)
+        self.assertNotEqual(snap2, snap1)
+        self.assertEqual(len(list(second.out.glob("flightrec_live_*.mcap"))), 2)
+        for path, data in before.items():
+            self.assertEqual(path.read_bytes(), data, f"{path.name} was overwritten")
+        self.assertTrue(read_mcap_file(live1[0]).has_valid_footer)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores the read-only directory")
+    def test_failed_seal_is_reported(self) -> None:
+        d = self.start().wait_ready()
+        d.out.chmod(0o555)
+        self.addCleanup(d.out.chmod, 0o755)
+        res = run([binary("flightrec_ctl"), "--device", str(d.sock), "seal", "x"])
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertIn("could not write the snapshot", res.stderr)
+        conn = Conn(d.sock)
+        self.assertEqual(conn.stats()["snapshots_sealed"], 0)
+        conn.close()
+
+    def test_file_size_limit_is_reported_not_fatal(self) -> None:
+        limit = 64 * 1024
+
+        def cap_file_size() -> None:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+        d = self.start(preexec=cap_file_size).wait_ready()
+        conn = Conn(d.sock)
+        ch = conn.channel("/bulk")
+        blob = json.dumps({"pad": "x" * 2000}).encode()
+        for seq in range(200):  # ~400 KB, well past the limit
+            conn.publish(ch, seq, blob)
+        deadline = time.monotonic() + 5
+        while not conn.status_json()["recording_error"] and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(conn.status_json()["recording_error"])
+        conn.close()
+        self.assertEqual(d.stop(), 0, "the daemon must survive a full disk / size limit")
+        self.assertIn("recording is incomplete", d.text())
+
+    def test_ctl_reports_usage_errors_without_a_daemon(self) -> None:
+        ctl = binary("flightrec_ctl")
+        nowhere = str(self.tmp / "none.sock")
+        res = run([ctl, "--device", nowhere, "stauts"])
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("Unknown command: stauts", res.stderr)
+        self.assertEqual(run([ctl, "--device", nowhere, "fault", "only_source"]).returncode, 2)
+        self.assertEqual(run([ctl, "--help"]).returncode, 0)
+
+    def test_binaries_reject_unknown_options(self) -> None:
+        for name in ("flightrec_daemon", "veh_ctrl", "perception_sim", "ai_planner"):
+            with self.subTest(name=name):
+                res = run([binary(name), "--duraton-ms", "100"])
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("--duraton-ms", res.stderr)
+        res = run([binary("ai_planner"), "--fault-mode", "sequense"])
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("sequense", res.stderr)
+        res = run([binary("flightrec_daemon"), "--pretrigger", "0"])
+        self.assertEqual(res.returncode, 2)
+
+    def test_taken_udp_port_is_a_startup_error(self) -> None:
+        d = self.start().wait_ready()
+        port = str(free_port(socket.SOCK_DGRAM))
+        args = [binary("veh_ctrl"), "--device", str(d.sock), "--udp-port", port, "--duration-ms", "8000"]
+        first = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (first.kill(), first.wait()))
+        time.sleep(1.0)  # connect, register, bind (its stdout is block-buffered in a pipe)
+        self.assertIsNone(first.poll(), "the first veh_ctrl should still be running")
+        second = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            out, _ = second.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            second.kill()
+            second.communicate()
+            self.fail("a second veh_ctrl bound the same UDP port and took part of the commands")
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn("UDP bind", out)
+
+    def test_compression_label_matches_the_file(self) -> None:
+        bad = self.start("--compression", "lz5", sock=self.tmp / "bad.sock", out=self.tmp / "bad")
+        self.assertEqual(bad.exit_code_within(5), 1)
+        self.assertIn("unknown compression", bad.text())
+
+        d = self.start("--compression", "lz4")
+        rc = d.exit_code_within(1)
+        if rc is not None:  # a build without LZ4 must say so instead of mislabelling
+            self.assertEqual(rc, 1, d.text())
+            self.assertIn("no LZ4 support", d.text())
+            return
+        d.wait_ready()
+        conn = Conn(d.sock)
+        ch = conn.channel("/c")
+        for seq in range(300):
+            conn.publish(ch, seq, json.dumps({"seq": seq, "pad": "abc" * 100}).encode())
+        conn.close()
+        self.assertEqual(d.stop(), 0)
+        live = read_mcap_file(next(d.out.glob("flightrec_live_*.mcap")))
+        session = next(m for m in live.metadata if m.name == "qnx.flightrec.session")
+        self.assertEqual(session.metadata["compression"], "lz4")
+        self.assertEqual(live.compression_codecs, ["lz4"])
+
+    def test_live_mirror_keeps_one_message_per_line(self) -> None:
+        port = free_port()
+        d = self.start("--live-port", str(port)).wait_ready()
+        # `--live-port 0` from Daemon is overridden by the later flag.
+        mirror = socket.create_connection(("127.0.0.1", port), timeout=3)
+        self.addCleanup(mirror.close)
+        conn = Conn(d.sock)
+        ch = conn.channel("/inject")
+        forged = b'{"type":"schema","id":999,"name":"forged","encoding":"x","data":""}'
+        self.assertEqual(conn.publish(ch, 0, b'{"ok":true}\n' + forged), 0)
+        conn.close()
+        buf = b""
+        deadline = time.monotonic() + 3
+        while b"forged" not in buf and time.monotonic() < deadline:
+            try:
+                buf += mirror.recv(65536)
+            except socket.timeout:
+                break
+        self.assertIn(b"forged", buf)
+        for line in buf.split(b"\n"):
+            if b"forged" in line:
+                self.assertTrue(line.startswith(b'{"type":"message"'), line)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -56,11 +56,15 @@ class Client {
 #else
     const std::string path =
         device_path.empty() ? FLIGHTREC_POSIX_SOCK_PATH : device_path;
+    struct sockaddr_un addr {};
+    if (path.size() >= sizeof(addr.sun_path)) {
+      errno = ENAMETOOLONG;  // a truncated path would reach some other socket
+      return false;
+    }
     fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd_ < 0) {
       return false;
     }
-    struct sockaddr_un addr {};
     addr.sun_family = AF_UNIX;
     std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
     if (::connect(fd_, reinterpret_cast<struct sockaddr*>(&addr),

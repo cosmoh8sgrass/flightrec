@@ -43,9 +43,20 @@ int main(int argc, char** argv) {
     } else if (arg == "--compression" && i + 1 < argc) {
       cfg.compression = argv[++i];
     } else if (arg == "--live-port" && i + 1 < argc) {
-      cfg.live_tcp_port = static_cast<uint16_t>(std::atoi(argv[++i]));
+      const int port = std::atoi(argv[++i]);
+      if (port < 0 || port > 65535) {
+        std::cerr << "[flightrec] --live-port must be 0-65535\n";
+        return 2;
+      }
+      cfg.live_tcp_port = static_cast<uint16_t>(port);
     } else if (arg == "--pretrigger" && i + 1 < argc) {
-      cfg.pretrigger_slots = static_cast<size_t>(std::atoi(argv[++i]));
+      // Each slot preallocates a full 16 KiB payload, and 0 slots would divide by zero.
+      const int slots = std::atoi(argv[++i]);
+      if (slots < 1 || slots > 20000) {
+        std::cerr << "[flightrec] --pretrigger must be 1-20000 slots\n";
+        return 2;
+      }
+      cfg.pretrigger_slots = static_cast<size_t>(slots);
     } else if (arg == "--posttrigger-ms" && i + 1 < argc) {
       int v = std::atoi(argv[++i]);
       if (v < 0) v = 0;
@@ -58,12 +69,26 @@ int main(int argc, char** argv) {
     } else if (arg == "-h" || arg == "--help") {
       print_usage(argv[0]);
       return EXIT_SUCCESS;
+    } else {
+      // A typo used to be ignored, so the daemon ran with defaults nobody asked for.
+      std::cerr << "[flightrec] Unknown option or missing value: " << arg << "\n";
+      print_usage(argv[0]);
+      return 2;
     }
+  }
+
+  const std::string codec_problem = flightrec::McapSink::compression_problem(cfg.compression);
+  if (!codec_problem.empty()) {
+    std::cerr << "[flightrec] --compression " << cfg.compression << ": " << codec_problem << "\n";
+    return EXIT_FAILURE;
   }
 
   std::signal(SIGINT, handle_signal);
   std::signal(SIGTERM, handle_signal);
   std::signal(SIGPIPE, SIG_IGN);
+  // Hitting a file size limit must surface as a write error the sink reports,
+  // not kill the recorder (and the black box with it).
+  std::signal(SIGXFSZ, SIG_IGN);
 
   flightrec::McapSink sink(cfg);
   if (!sink.start()) {

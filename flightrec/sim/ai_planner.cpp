@@ -41,6 +41,12 @@ struct AiUdpCmd {
 
 constexpr uint32_t kAiCmdMagic = 0x4149434Du;
 
+void print_usage(const char* prog) {
+  std::cerr << "Usage: " << prog << " [--device <path>] [--udp-port <port>]\n"
+            << "         [--fault-mode none|runaway|stall|crash|asan|sequence|sequence-asan]\n"
+            << "         [--fault-after-ms <ms>] [--duration-ms <ms>]\n";
+}
+
 struct PlannerTelemetryBuf {
   uint32_t channel;
   char     label[16];
@@ -92,6 +98,22 @@ int main(int argc, char** argv) {
     else if (a == "--fault-after-ms" && i + 1 < argc) fault_after_ms = std::atoi(argv[++i]);
     else if (a == "--duration-ms" && i + 1 < argc) duration_ms = std::atoi(argv[++i]);
     else if (a == "--udp-port" && i + 1 < argc) udp_port = std::atoi(argv[++i]);
+    else if (a == "-h" || a == "--help") { print_usage(argv[0]); return EXIT_SUCCESS; }
+    else {
+      std::cerr << "[ai_planner] Unknown option or missing value: " << a << "\n";
+      print_usage(argv[0]);
+      return 2;
+    }
+  }
+  // An unknown mode used to run as "none", so a typo silently produced no fault.
+  static const char* const kModes[] = {"none", "runaway", "stall", "crash",
+                                       "asan", "sequence", "sequence-asan"};
+  bool mode_ok = false;
+  for (const char* m : kModes) mode_ok = mode_ok || fault_mode == m;
+  if (!mode_ok) {
+    std::cerr << "[ai_planner] Unknown --fault-mode '" << fault_mode << "'\n";
+    print_usage(argv[0]);
+    return 2;
   }
 
   std::signal(SIGINT, on_sig);
@@ -108,11 +130,18 @@ int main(int argc, char** argv) {
   }
 
   // Register with tight 600 ms heartbeat deadline so /dev/flightrec watchdog catches freezes
-  client.register_client("ai_planner", FLIGHTREC_CRIT_UNTRUSTED_AI, 600);
+  if (!client.register_client("ai_planner", FLIGHTREC_CRIT_UNTRUSTED_AI, 600)) {
+    std::cerr << "[ai_planner] /dev/flightrec rejected the client registration\n";
+    return EXIT_FAILURE;
+  }
   uint16_t cmd_schema = client.register_schema(
       flightrec::schemas::kPlannerCommandName, "jsonschema",
       flightrec::schemas::kPlannerCommandJson);
   uint16_t ch_cmd = client.register_channel("/planner/command", "json", cmd_schema);
+  if (ch_cmd == 0) {
+    std::cerr << "[ai_planner] Could not register /planner/command with /dev/flightrec\n";
+    return EXIT_FAILURE;
+  }
 
   if (flightrec::sanitizer_report::install_asan_forwarder(client, "ai_planner")) {
     std::cout << "[ai_planner] AddressSanitizer active: its report will be recorded in /dev/flightrec\n";

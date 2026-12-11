@@ -45,6 +45,10 @@ class McapSink {
   explicit McapSink(const SinkConfig& cfg);
   ~McapSink();
 
+  // Empty when `name` can be written by this build; otherwise why not. Without it,
+  // a build lacking a codec writes uncompressed files still labelled with `name`.
+  static std::string compression_problem(const std::string& name);
+
   bool start();
   void stop();
 

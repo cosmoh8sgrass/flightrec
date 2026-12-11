@@ -112,30 +112,41 @@ void ensure_dir(const std::string& path) {
 
 // Crash-safe POSIX IWritable that uses write() + fsync() on flush/end so
 // sealed QNX black-box .mcap recordings survive power loss or hard resets.
+// A failed write (disk full, file size limit) is reported once and remembered:
+// a black box that silently stops recording is worse than one that says so.
 class DurableFileWriter final : public mcap::IWritable {
  public:
   ~DurableFileWriter() override { end(); }
 
-  mcap::Status open(const std::string& path) {
+  // exclusive: fail with EEXIST instead of truncating an existing file.
+  mcap::Status open(const std::string& path, bool exclusive = false) {
     end();
-    fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd_ < 0) {
-      return mcap::Status(mcap::StatusCode::OpenFailed,
-                          "open(" + path + ") failed: " + std::strerror(errno));
-    }
+    path_ = path;
+    error_ = 0;
+    write_failed_ = false;
     size_ = 0;
+    const int flags = O_WRONLY | O_CREAT | (exclusive ? O_EXCL : O_TRUNC);
+    fd_ = ::open(path.c_str(), flags, 0644);
+    if (fd_ < 0) {
+      error_ = errno;
+      return mcap::Status(mcap::StatusCode::OpenFailed,
+                          "open(" + path + ") failed: " + std::strerror(error_));
+    }
     return mcap::StatusCode::Success;
   }
 
   void handleWrite(const std::byte* data, uint64_t size) override {
-    if (fd_ < 0 || size == 0) return;
+    // After a failed write the file has a gap; later bytes would only hide where it is.
+    if (fd_ < 0 || write_failed_ || size == 0) return;
     const auto* ptr = reinterpret_cast<const uint8_t*>(data);
     uint64_t remaining = size;
     while (remaining > 0) {
       ssize_t n = ::write(fd_, ptr, static_cast<size_t>(remaining));
-      if (n < 0) {
-        if (errno == EINTR) continue;
-        break;
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) {
+        write_failed_ = true;
+        fail(n < 0 ? errno : ENOSPC, "write");
+        return;
       }
       ptr += n;
       remaining -= static_cast<uint64_t>(n);
@@ -144,25 +155,59 @@ class DurableFileWriter final : public mcap::IWritable {
   }
 
   void flush() override {
-    if (fd_ >= 0) {
-      ::fsync(fd_);
-    }
+    if (fd_ >= 0) sync();
   }
 
   void end() override {
     if (fd_ >= 0) {
-      ::fsync(fd_);
-      ::close(fd_);
+      sync();
+      if (::close(fd_) != 0) fail(errno, "close");
       fd_ = -1;
     }
   }
 
   uint64_t size() const override { return size_; }
 
+  // 0, or the errno of the first failed open/write/fsync/close.
+  int error() const { return error_; }
+
  private:
+  void sync() {
+    // Some filesystems (e.g. RAM-backed ones) cannot sync; that is not data loss.
+    if (::fsync(fd_) != 0 && errno != EINVAL && errno != ENOTSUP && errno != ENOSYS) {
+      fail(errno, "fsync");
+    }
+  }
+
+  void fail(int err, const char* op) {
+    if (error_ != 0) return;
+    error_ = err;
+    std::cerr << "[flightrec] ERROR: " << op << "(" << path_ << ") failed: " << std::strerror(err)
+              << "; recording is incomplete after byte " << size_ << "\n";
+  }
+
   int fd_ = -1;
   uint64_t size_ = 0;
+  std::string path_;
+  int error_ = 0;
+  bool write_failed_ = false;
 };
+
+bool lz4_built_in() {
+#if defined(MCAP_COMPRESSION_NO_LZ4)
+  return false;
+#else
+  return true;
+#endif
+}
+
+bool zstd_built_in() {
+#if defined(MCAP_COMPRESSION_NO_ZSTD)
+  return false;
+#else
+  return true;
+#endif
+}
 
 mcap::Compression resolve_compression(const std::string& name) {
 #if !defined(MCAP_COMPRESSION_NO_ZSTD)
@@ -193,11 +238,18 @@ class McapSink::Impl {
   bool start() {
     ensure_dir(cfg_.output_dir);
 
-    auto t = wall_now_ns() / 1000000000ULL;
-    active_path_ = cfg_.output_dir + "/flightrec_live_" + std::to_string(t) + ".mcap";
+    // The name has one-second resolution; a daemon restarted within that second
+    // must not truncate the recording the previous one just sealed.
+    const std::string stem =
+        cfg_.output_dir + "/flightrec_live_" + std::to_string(wall_now_ns() / 1000000000ULL);
+    mcap::Status st;
+    for (int n = 1; n < 1000; ++n) {
+      active_path_ = n == 1 ? stem + ".mcap" : stem + "_" + std::to_string(n) + ".mcap";
+      st = durable_writer_.open(active_path_, /*exclusive=*/true);
+      if (st.ok() || durable_writer_.error() != EEXIST) break;
+    }
 
     auto opts = make_writer_options();
-    auto st = durable_writer_.open(active_path_);
     if (!st.ok()) {
       std::cerr << "[flightrec] Failed to open live MCAP: " << st.message << "\n";
       return false;
@@ -378,12 +430,6 @@ class McapSink::Impl {
     // First drain pending ring records so the triggering fault/pre-crash frames are captured
     drain_once();
 
-    uint64_t seq = snapshots_sealed_.fetch_add(1, std::memory_order_relaxed) + 1;
-    std::ostringstream fname;
-    fname << cfg_.output_dir << "/incident_" << std::setw(3) << std::setfill('0')
-          << seq << "_" << sanitize_tag(reason) << ".mcap";
-    const std::string snap_path = fname.str();
-
     // Copy registries and rolling history under minimal lock duration
     std::vector<RegisteredSchema> schema_list;
     std::vector<RegisteredChannel> channel_list;
@@ -399,10 +445,23 @@ class McapSink::Impl {
 
     auto records = history_.snapshot();
 
+    // A daemon restarted into the same --out-dir counts from 1 again; skip names
+    // that exist so an earlier incident is never truncated.
     DurableFileWriter snap_file;
-    auto st = snap_file.open(snap_path);
+    std::string snap_path;
+    uint64_t seq = 0;
+    mcap::Status st;
+    for (int attempt = 0; attempt < 10000; ++attempt) {
+      seq = next_snapshot_seq_.fetch_add(1, std::memory_order_relaxed) + 1;
+      std::ostringstream fname;
+      fname << cfg_.output_dir << "/incident_" << std::setw(3) << std::setfill('0')
+            << seq << "_" << sanitize_tag(reason) << ".mcap";
+      snap_path = fname.str();
+      st = snap_file.open(snap_path, /*exclusive=*/true);
+      if (st.ok() || snap_file.error() != EEXIST) break;
+    }
     if (!st.ok()) {
-      std::cerr << "[flightrec] seal_snapshot open failed: " << st.message << "\n";
+      std::cerr << "[flightrec] ERROR: could not create snapshot: " << st.message << "\n";
       return "";
     }
 
@@ -454,6 +513,12 @@ class McapSink::Impl {
 
     snap_writer.close();
     snap_file.end();  // Guaranteed fsync()
+    if (snap_file.error() != 0) {
+      // The partial file stays for forensics, but callers must not report it as sealed.
+      std::cerr << "[flightrec] ERROR: snapshot " << snap_path << " is incomplete\n";
+      return "";
+    }
+    snapshots_sealed_.fetch_add(1, std::memory_order_relaxed);
 
     {
       std::lock_guard<std::mutex> lock(path_mu_);
@@ -517,9 +582,17 @@ class McapSink::Impl {
         << "\"ipc_ingest_p99_ns\":" << s.ipc_ingest_p99_ns << ","
         << "\"ipc_ingest_max_ns\":" << s.ipc_ingest_max_ns << ","
         << "\"active_mcap_path\":\"" << json_escape(s.active_mcap_path) << "\","
-        << "\"last_snapshot_path\":\"" << json_escape(s.last_snapshot_path) << "\""
+        << "\"last_snapshot_path\":\"" << json_escape(s.last_snapshot_path) << "\","
+        << "\"recording_error\":\"" << json_escape(recording_error()) << "\""
         << "}\n";
     return oss.str();
+  }
+
+  // Empty while the live recording is intact, else why it stopped being written.
+  std::string recording_error() const {
+    std::lock_guard<std::mutex> lock(writer_mu_);
+    const int err = durable_writer_.error();
+    return err == 0 ? std::string() : std::string(std::strerror(err));
   }
 
  private:
@@ -572,7 +645,7 @@ class McapSink::Impl {
         msg.data = reinterpret_cast<const std::byte*>(slot.payload);
         msg.dataSize = slot.payload_len;
         auto st = writer_.write(msg);
-        if (st.ok()) {
+        if (st.ok() && durable_writer_.error() == 0) {
           messages_written_.fetch_add(1, std::memory_order_relaxed);
           bytes_written_.store(durable_writer_.size(), std::memory_order_relaxed);
         }
@@ -684,6 +757,13 @@ class McapSink::Impl {
                             slot.payload_len);
     const bool looks_json = !payload_str.empty() &&
                             (payload_str.front() == '{' || payload_str.front() == '[');
+    if (looks_json) {
+      // The mirror is one JSON object per line. Valid JSON only has raw newlines as
+      // whitespace, so this keeps it equal while stopping a client's payload from
+      // starting a forged "schema"/"channel" line of its own.
+      std::replace(payload_str.begin(), payload_str.end(), '\n', ' ');
+      std::replace(payload_str.begin(), payload_str.end(), '\r', ' ');
+    }
     std::ostringstream oss;
     oss << "{\"type\":\"message\",\"channel_id\":" << slot.channel_id
         << ",\"seq\":" << slot.sequence
@@ -769,6 +849,7 @@ class McapSink::Impl {
   std::atomic<uint64_t> bytes_written_{0};
   std::atomic<uint64_t> fault_events_{0};
   std::atomic<uint64_t> snapshots_sealed_{0};
+  std::atomic<uint64_t> next_snapshot_seq_{0};
   uint64_t cycles_per_sec_ = 1000000000ULL;
 
   std::atomic<int> listen_fd_{-1};
@@ -777,6 +858,13 @@ class McapSink::Impl {
   std::mutex live_mu_;
   std::vector<int> live_clients_;
 };
+
+std::string McapSink::compression_problem(const std::string& name) {
+  if (name == "none") return "";
+  if (name == "lz4") return lz4_built_in() ? "" : "this build has no LZ4 support (built with MCAP_COMPRESSION_NO_LZ4)";
+  if (name == "zstd") return zstd_built_in() ? "" : "this build has no Zstd support (built with MCAP_COMPRESSION_NO_ZSTD)";
+  return "unknown compression '" + name + "' (use none, lz4 or zstd)";
+}
 
 McapSink::McapSink(const SinkConfig& cfg) : impl_(std::make_unique<Impl>(cfg)) {}
 McapSink::~McapSink() { stop(); }

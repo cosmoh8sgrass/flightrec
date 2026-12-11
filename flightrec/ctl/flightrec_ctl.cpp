@@ -7,6 +7,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "flightrec/client.hpp"
 
@@ -16,7 +17,7 @@ volatile sig_atomic_t g_stop = 0;
 void on_sig(int) { g_stop = 1; }
 
 void print_usage(const char* prog) {
-  std::cout << "Usage: " << prog << " [--device <path>] <command> [args]\n"
+  std::cout << "Usage: " << prog << " <command> [args] [--device <path>]\n"
             << "Commands:\n"
             << "  status                      Live /dev/flightrec counters (DCMD_FLIGHTREC_GET_STATS) and whether the recording is intact\n"
             << "  watch [interval_ms]         Live terminal monitor (default 250 ms refresh; Ctrl+C to exit)\n"
@@ -87,31 +88,54 @@ void print_recording_state(flightrec::Client& client) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
-  std::string device_path;
-  int idx = 1;
-  if (idx + 1 < argc && std::string(argv[idx]) == "--device") {
-    device_path = argv[idx + 1];
-    idx += 2;
-  }
-  if (idx >= argc) {
-    print_usage(argv[0]);
-    return EXIT_FAILURE;
-  }
+int usage_error(const char* prog, const std::string& msg) {
+  std::cerr << "[flightrec-ctl] " << msg << "\n";
+  print_usage(prog);
+  return 2;
+}
 
-  const std::string cmd = argv[idx++];
-  if (cmd == "-h" || cmd == "--help") {
-    print_usage(argv[0]);
-    return EXIT_SUCCESS;
+int main(int argc, char** argv) {
+  // --device may come anywhere: `status --device X` used to talk to the default
+  // device and report its numbers as X's.
+  std::string device_path;
+  std::vector<std::string> args;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "-h" || a == "--help") {
+      print_usage(argv[0]);
+      return EXIT_SUCCESS;
+    }
+    if (a == "--device") {
+      if (i + 1 >= argc) return usage_error(argv[0], "--device needs a path");
+      device_path = argv[++i];
+    } else if (a.size() > 1 && a[0] == '-') {
+      return usage_error(argv[0], "Unknown option: " + a);
+    } else {
+      args.push_back(a);
+    }
   }
+  if (args.empty()) return usage_error(argv[0], "No command given");
+
   // Check the command line before connecting, so a typo is reported as a typo
   // rather than as "Failed to connect" when no daemon is running.
-  const bool known = cmd == "status" || cmd == "watch" || cmd == "seal" || cmd == "fault";
-  if (!known || (cmd == "fault" && idx + 1 >= argc)) {
-    std::cerr << "[flightrec-ctl] " << (known ? "fault needs <source> <reason>" : "Unknown command: " + cmd)
-              << "\n";
-    print_usage(argv[0]);
-    return 2;
+  const std::string cmd = args[0];
+  const size_t extra = args.size() - 1;
+  if (cmd != "status" && cmd != "watch" && cmd != "seal" && cmd != "fault") {
+    return usage_error(argv[0], "Unknown command: " + cmd);
+  }
+  if (cmd == "fault" && extra != 2) return usage_error(argv[0], "fault needs <source> <reason>");
+  if ((cmd == "status" && extra != 0) || ((cmd == "watch" || cmd == "seal") && extra > 1)) {
+    return usage_error(argv[0], "Too many arguments for " + cmd);
+  }
+  int interval_ms = 250;
+  if (cmd == "watch" && extra == 1) {
+    const std::string& v = args[1];
+    char* end = nullptr;
+    const long ms = std::strtol(v.c_str(), &end, 10);
+    if (v.empty() || v[0] < '0' || v[0] > '9' || *end != '\0' || ms < 50 || ms > 3600000) {
+      return usage_error(argv[0], "watch interval must be 50-3600000 ms, not '" + v + "'");
+    }
+    interval_ms = static_cast<int>(ms);
   }
 
   flightrec::Client client;
@@ -132,8 +156,6 @@ int main(int argc, char** argv) {
   }
 
   if (cmd == "watch") {
-    int interval_ms = (idx < argc) ? std::atoi(argv[idx]) : 250;
-    if (interval_ms < 50) interval_ms = 50;
     std::signal(SIGINT, on_sig);
     std::signal(SIGTERM, on_sig);
 
@@ -171,7 +193,7 @@ int main(int argc, char** argv) {
   }
 
   if (cmd == "seal") {
-    std::string reason = (idx < argc) ? argv[idx] : "manual_cli";
+    std::string reason = extra == 1 ? args[1] : "manual_cli";
     std::string snap;
     if (!client.seal_snapshot(reason, &snap)) {
       std::cerr << "[flightrec-ctl] DCMD_FLIGHTREC_SEAL_SNAPSHOT failed\n";
@@ -187,8 +209,8 @@ int main(int argc, char** argv) {
   }
 
   // cmd == "fault"
-  std::string source = argv[idx];
-  std::string reason = argv[idx + 1];
+  const std::string& source = args[1];
+  const std::string& reason = args[2];
   if (!client.inject_fault(FLIGHTREC_FAULT_MANUAL_TRIGGER, 3, source, reason, true)) {
     std::cerr << "[flightrec-ctl] DCMD_FLIGHTREC_INJECT_FAULT failed\n";
     return EXIT_FAILURE;

@@ -510,6 +510,17 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertIn("Unknown command: stauts", res.stderr)
         self.assertEqual(run([ctl, "--device", nowhere, "fault", "only_source"]).returncode, 2)
         self.assertEqual(run([ctl, "--help"]).returncode, 0)
+        for args in (["watch", "fast"], ["watch", "100", "extra"], ["status", "now"],
+                     ["seal", "a", "b"], ["status", "--devcie", nowhere], ["status", "--device"]):
+            with self.subTest(args=args):
+                res = run([ctl, "--device", nowhere, *args])
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+
+    def test_ctl_takes_the_device_after_the_command_too(self) -> None:
+        d = self.start(sock=self.tmp / "other.sock").wait_ready()
+        res = run([binary("flightrec_ctl"), "status", "--device", str(d.sock)])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Recording         : OK", res.stdout)
 
     def test_binaries_reject_unknown_options(self) -> None:
         for name in ("flightrec_daemon", "veh_ctrl", "perception_sim", "ai_planner", "cpu_load"):

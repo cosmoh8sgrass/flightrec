@@ -150,6 +150,7 @@ In Foxglove Studio or [Lichtblick](https://github.com/lichtblick-suite/lichtblic
 | **Typed `devctl()` IPC** | `flightrec/include/flightrec/protocol.h`: 8 commands built with `__DIOT`, `__DIOF`, `__DIOTF`, `__DION` (`DCMD_FLIGHTREC_*`) |
 | **Kernel crash detection** | `resmgr_qnx.cpp`: `flightrec_close_ocb`, reached through `_PULSE_CODE_DISCONNECT` when a client dies without `DCMD_FLIGHTREC_UNREGISTER_CLIENT` |
 | **Sanitizer report into the recorder** | `flightrec/include/flightrec/sanitizer_report.hpp`: `__asan_set_error_report_callback`, allocation-free `writev()` + `devctl()` from inside the ASan error path |
+| **Message-driven priority inheritance** | `resmgr_qnx.cpp`: `ctp->info.priority` (sender) against `pthread_getschedparam` → `sched_curpriority` (the recorder's running priority), logged per client; `scripts/check_priority_inheritance.py` fails the QNX run unless they match |
 | **Watchdog timer pulse** | `resmgr_qnx.cpp`: `pulse_attach`, `message_connect`, `SIGEV_PULSE_INIT`, `timer_create(CLOCK_MONOTONIC)` (100 ms) |
 | **Real-time scheduling and syspage** | `resmgr_qnx.cpp`, `mcap_sink.cpp`, `veh_ctrl.cpp`: `pthread_setschedparam(SCHED_FIFO)`, `ClockCycles()`, `SYSPAGE_ENTRY(qtime)->cycles_per_sec`, `_syspage_ptr->num_cpu` |
 | **Port packaging** | `ports/mcap/common.mk`, `CMakeLists.txt`, `qnx.nto.toolchain.cmake`: `qconfig.mk` / `qtargets.mk`, relocatable `mcap::mcap` export and `mcap.pc`, `-march=armv8-a+crc` on `aarch64le` (SDP 8.0's `<aarch64/syspage.h>` has no runtime CRC32 flag) |

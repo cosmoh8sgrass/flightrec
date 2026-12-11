@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<!-- Devpost gallery source. Open in Chrome with a 1500x1000 viewport and screenshot each
+     <section> (scroll to #arch for the second) into gallery-1-title.png and
+     gallery-2-architecture.png. Numbers on the title card are from QNX runs only. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>qnx-mcap gallery</title>
+<style>
+  :root {
+    --bg: #0b0f17; --panel: #131a27; --panel2: #0f1521; --border: #233047; --text: #e6edf7; --muted: #8ea0bc;
+    --emerald: #1ee38b; --amber: #f5b42e; --crimson: #f24354; --cyan: #38bdf8; --slate: #8b9dbd; --violet: #a78bfa;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #000; font-family: "Segoe UI", system-ui, sans-serif; color: var(--text); }
+  .slide { width: 1500px; height: 1000px; background: var(--bg); position: relative; overflow: hidden; margin-bottom: 20px; }
+  code, .mono { font-family: Consolas, ui-monospace, monospace; }
+
+  /* Title card */
+  #title { display: grid; grid-template-columns: 760px 1fr; }
+  #title .left { padding: 70px 30px 60px 70px; display: flex; flex-direction: column; }
+  .eyebrow { color: var(--cyan); font-size: 17px; letter-spacing: 0.06em; text-transform: uppercase; font-weight: 600; }
+  h1 { font-size: 92px; line-height: 1; margin-top: 26px; font-weight: 800; letter-spacing: -0.02em; }
+  h1 .tick { color: var(--cyan); }
+  .sub { font-size: 34px; line-height: 1.2; margin-top: 18px; color: var(--text); font-weight: 600; }
+  ul.points { list-style: none; margin-top: 34px; display: grid; gap: 18px; }
+  ul.points li { font-size: 23px; line-height: 1.35; color: #c9d6ea; padding-left: 34px; position: relative; }
+  ul.points li::before { content: ""; position: absolute; left: 0; top: 11px; width: 14px; height: 14px; border-radius: 3px; background: var(--c); }
+  ul.points code { color: var(--cyan); font-size: 21px; }
+  .stats { margin-top: auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px 16px 14px; }
+  .stat b { display: block; font-size: 34px; font-weight: 800; color: var(--c); }
+  .stat span { display: block; font-size: 16px; color: var(--muted); margin-top: 4px; line-height: 1.3; }
+  .foot { margin-top: 18px; font-size: 16px; color: var(--muted); }
+  #title .right { position: relative; overflow: hidden; }
+  html, body { overflow: hidden; }
+  #title .right img { position: absolute; top: 70px; right: 0; width: 700px; height: 860px; object-fit: cover; object-position: 18% 50%; border-radius: 14px 0 0 14px; border: 1px solid var(--border); border-right: 0; box-shadow: 0 30px 80px rgba(0,0,0,0.6); }
+  #title .right .cap { position: absolute; left: 34px; bottom: 26px; font-size: 16px; color: var(--muted); }
+
+  /* Architecture */
+  #arch h2 { position: absolute; left: 50px; top: 34px; font-size: 34px; font-weight: 800; }
+  #arch h2 span { color: var(--muted); font-weight: 500; font-size: 22px; margin-left: 14px; }
+  .group { position: absolute; border: 1px dashed #34507a; border-radius: 18px; background: rgba(19,26,39,0.45); }
+  .group .gl { position: absolute; top: -15px; left: 22px; background: var(--bg); padding: 0 10px; font-size: 19px; font-weight: 700; color: var(--cyan); letter-spacing: 0.03em; }
+  .box { position: absolute; background: var(--panel); border: 2px solid var(--c, var(--border)); border-radius: 12px; padding: 12px 16px; }
+  .box .n { font-size: 23px; font-weight: 800; font-family: Consolas, monospace; color: var(--c, var(--text)); }
+  .box .d { font-size: 16.5px; color: #c4d1e6; margin-top: 5px; line-height: 1.35; }
+  .box .d code { color: var(--cyan); }
+  svg.wires { position: absolute; inset: 0; width: 1500px; height: 1000px; pointer-events: none; }
+  .lbl { position: absolute; font-size: 15px; color: var(--muted); background: var(--bg); padding: 1px 6px; border-radius: 5px; line-height: 1.3; }
+  .lbl.red { color: var(--crimson); font-weight: 600; }
+  .legend { position: absolute; left: 50px; bottom: 26px; font-size: 16px; color: var(--muted); display: flex; gap: 26px; }
+  .legend i { display: inline-block; width: 26px; height: 0; border-top: 3px solid var(--c); vertical-align: middle; margin-right: 8px; }
+  .legend i.dash { border-top-style: dashed; }
+</style>
+</head>
+<body>
+
+<!-- 1. Title card -->
+<section class="slide" id="title">
+  <div class="left">
+    <div class="eyebrow">QNX Global Hackathon 2026 · Open-Source Contribution &amp; Ports</div>
+    <h1>qnx<span class="tick">-</span>mcap</h1>
+    <div class="sub">A crash-safe black box for QNX OS 8.0</div>
+    <ul class="points">
+      <li style="--c: var(--violet)"><b>Foxglove MCAP ported to QNX 8.0</b>, unpatched, with LZ4, Zstd and ARMv8 hardware CRC32, for <code>x86_64</code> and <code>aarch64le</code></li>
+      <li style="--c: var(--cyan)"><b><code>/dev/flightrec</code></b>, a resource manager that runs at each sender's priority and seals the recording when the kernel says a process died</li>
+      <li style="--c: var(--crimson)"><b>The crash report survives the crash:</b> the AI planner's own ASan report is in the black box, and the post-mortem names the line</li>
+    </ul>
+    <div class="stats">
+      <div class="stat" style="--c: var(--violet)"><b>26 / 27</b><span>upstream test cases on QNX, both architectures</span></div>
+      <div class="stat" style="--c: var(--cyan)"><b>0</b><span>ring drops, 674 of 674 messages recorded</span></div>
+      <div class="stat" style="--c: var(--emerald)"><b>0</b><span>CRC errors in the sealed recordings</span></div>
+      <div class="stat" style="--c: var(--amber)"><b>2.1 s</b><span>to a safe stop after the AI crashed</span></div>
+    </div>
+    <div class="foot">Measured on QNX OS 8.0 in QEMU (x86_64 KVM and aarch64le). Apache-2.0.</div>
+  </div>
+  <div class="right">
+    <img src="../../codelab/qnx8-asan-mcap-flightrec/img/qnx8-3d-envelope-clamp.png" alt="">
+  </div>
+</section>
+
+<!-- 2. Architecture -->
+<section class="slide" id="arch">
+  <h2>How it fits together<span>what runs on QNX, and what runs on the host</span></h2>
+
+  <div class="group" style="left:40px; top:110px; width:930px; height:800px;"><div class="gl">QNX OS 8.0 · x86_64 / aarch64le</div></div>
+  <div class="group" style="left:1010px; top:110px; width:450px; height:800px;"><div class="gl">HOST · LINUX OR WSL2</div></div>
+
+  <div class="box" style="--c: var(--crimson); left:80px; top:160px; width:300px;">
+    <div class="n">ai_planner_asan</div>
+    <div class="d">untrusted AI planner, built with ASan; asks for 42.5 m/s, then overflows a heap buffer</div>
+  </div>
+  <div class="box" style="--c: var(--slate); left:80px; top:410px; width:300px;">
+    <div class="n">perception_sim</div>
+    <div class="d">pedestrian and corridor</div>
+  </div>
+  <div class="box" style="--c: var(--emerald); left:80px; top:600px; width:300px;">
+    <div class="n">veh_ctrl</div>
+    <div class="d"><code>SCHED_FIFO</code> 24, 20 Hz. Clamps to 14 m/s, safe-stops on a missed deadline, measures its own jitter</div>
+  </div>
+
+  <div class="box" style="--c: var(--cyan); left:540px; top:250px; width:390px;">
+    <div class="n">/dev/flightrec</div>
+    <div class="d">resource manager · typed <code>devctl</code><br>runs at each sender's priority<br><code>close_ocb</code> ← <code>_PULSE_CODE_DISCONNECT</code></div>
+  </div>
+  <div class="box" style="left:540px; top:470px; width:390px;">
+    <div class="n" style="font-size:20px">pre-allocated ring</div>
+    <div class="d">pre- and post-trigger window, priority-inheriting mutex</div>
+  </div>
+  <div class="box" style="--c: var(--violet); left:540px; top:610px; width:390px;">
+    <div class="n" style="font-size:20px">MCAP writer · SCHED_FIFO 10</div>
+    <div class="d"><code>ports/mcap</code>: LZ4 / Zstd, CRC32, <code>fsync()</code></div>
+  </div>
+  <div class="box" style="--c: var(--amber); left:540px; top:760px; width:390px;">
+    <div class="n" style="font-size:19px">flightrec_live_*.mcap</div>
+    <div class="n" style="font-size:19px">incident_*_crash_ai_planner.mcap</div>
+  </div>
+
+  <div class="box" style="--c: var(--cyan); left:1050px; top:170px; width:370px;">
+    <div class="n">foxglove_bridge.py</div>
+    <div class="d"><code>foxglove.websocket.v1</code>, live or replay</div>
+  </div>
+  <div class="box" style="left:1050px; top:330px; width:370px;">
+    <div class="n" style="font-size:21px">Foxglove / Lichtblick</div>
+    <div class="d">3D scene, plots, mode timeline, ASan log</div>
+  </div>
+  <div class="box" style="--c: var(--emerald); left:1050px; top:480px; width:370px;">
+    <div class="n" style="font-size:21px">Mission Control</div>
+    <div class="d">LLM prompt deck, real-time evidence, faulting code; also a static replay</div>
+  </div>
+  <div class="box" style="--c: var(--crimson); left:1050px; top:690px; width:370px;">
+    <div class="n">ai_postmortem.py</div>
+    <div class="d">CRC check, mode timeline, timing through the crash, ASan frames → <code>addr2line</code> → faulting line, optional LLM fix</div>
+  </div>
+
+  <svg class="wires" viewBox="0 0 1500 1000">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8ea0bc"/></marker>
+      <marker id="ac" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#38bdf8"/></marker>
+      <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f24354"/></marker>
+    </defs>
+    <!-- clients -> /dev/flightrec (MsgSend) -->
+    <path d="M384,215 C460,215 470,290 536,300" stroke="#38bdf8" stroke-width="3" fill="none" marker-end="url(#ac)"/>
+    <path d="M384,445 C460,445 470,350 536,335" stroke="#38bdf8" stroke-width="3" fill="none" marker-end="url(#ac)"/>
+    <path d="M384,650 C470,650 470,380 536,365" stroke="#38bdf8" stroke-width="3" fill="none" marker-end="url(#ac)"/>
+    <!-- crash -->
+    <path d="M330,156 C330,120 700,120 735,244" stroke="#f24354" stroke-width="3" stroke-dasharray="9 7" fill="none" marker-end="url(#ar)"/>
+    <!-- UDP commands planner -> controller -->
+    <path d="M78,235 H58 V655 H74" stroke="#8ea0bc" stroke-width="3" fill="none" marker-end="url(#a)"/>
+    <!-- pipeline -->
+    <path d="M735,382 L735,466" stroke="#8ea0bc" stroke-width="3" fill="none" marker-end="url(#a)"/>
+    <path d="M735,552 L735,606" stroke="#8ea0bc" stroke-width="3" fill="none" marker-end="url(#a)"/>
+    <path d="M735,690 L735,756" stroke="#8ea0bc" stroke-width="3" fill="none" marker-end="url(#a)"/>
+    <!-- to host -->
+    <path d="M934,640 C990,640 990,215 1046,215" stroke="#8ea0bc" stroke-width="3" fill="none" marker-end="url(#a)"/>
+    <path d="M934,815 C990,815 990,745 1046,745" stroke="#8ea0bc" stroke-width="3" fill="none" marker-end="url(#a)"/>
+    <path d="M1235,252 L1235,326" stroke="#8ea0bc" stroke-width="3" fill="none" marker-end="url(#a)"/>
+    <path d="M1420,215 C1470,215 1470,520 1424,520" stroke="#8ea0bc" stroke-width="3" fill="none" marker-end="url(#a)"/>
+    <path d="M1235,686 L1235,600" stroke="#8ea0bc" stroke-width="3" fill="none" marker-end="url(#a)"/>
+  </svg>
+
+  <div class="lbl" style="left:395px; top:186px;">write / devctl + ASan report</div>
+  <div class="lbl" style="left:405px; top:478px;">write (MsgSend)</div>
+  <div class="lbl red" style="left:400px; top:96px;">process dies → kernel sends _PULSE_CODE_DISCONNECT</div>
+  <div class="lbl" style="left:47px; top:520px; transform: rotate(-90deg); transform-origin: left top;">UDP commands</div>
+  <div class="lbl" style="left:948px; top:420px; transform: rotate(-90deg); transform-origin: left top;">TCP mirror :9876</div>
+  <div class="lbl" style="left:940px; top:836px;">scp</div>
+
+  <div class="legend">
+    <span><i style="--c:#38bdf8"></i>synchronous QNX message, handled at the sender's priority</span>
+    <span><i class="dash" style="--c:#f24354"></i>kernel disconnect pulse</span>
+    <span><i style="--c:#8ea0bc"></i>data flow</span>
+  </div>
+</section>
+
+</body>
+</html>

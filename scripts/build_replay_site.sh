@@ -4,6 +4,11 @@
 # No server or bridge is needed; any static host (GitHub Pages, Cloudflare Pages) serves it.
 #
 #   ./scripts/build_replay_site.sh samples/qnx8-asan/flightrec_live_<n>.mcap [out_dir]
+#
+# BINARY_DIR=build-qnx-x86_64   resolve QNX's module+offset ASan frames with ntox86_64-addr2line,
+#                               so the page shows the faulting source line (needs the QNX SDP).
+# REPORT_DIR=samples/qnx8-asan  reuse report.json/report.md from an earlier BINARY_DIR build
+#                               instead of re-running the post-mortem (CI has no QNX SDP).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,8 +20,24 @@ MCAP_ABS="$(cd "$(dirname "${MCAP}")" && pwd)/$(basename "${MCAP}")"
 
 rm -rf "${OUT}"
 mkdir -p "${OUT}"
-python3 "${REPO_ROOT}/host/ai_postmortem.py" "${MCAP_ABS}" --no-llm --strict \
-  --json-out "${OUT}/report.json" --md-out "${OUT}/report.md" > /dev/null
+if [ -n "${REPORT_DIR:-}" ]; then
+  for f in report.json report.md; do
+    [ -f "${REPORT_DIR}/${f}" ] || { echo "[build_replay_site] ERROR: ${REPORT_DIR}/${f} not found" >&2; exit 1; }
+    cp "${REPORT_DIR}/${f}" "${OUT}/${f}"
+  done
+  # A report from another recording would describe a crash this page doesn't replay.
+  python3 - "${OUT}/report.json" "$(basename "${MCAP}")" <<'EOF'
+import json, sys
+name = json.load(open(sys.argv[1], encoding="utf-8")).get("mcap_file")
+if name != sys.argv[2]:
+    sys.exit(f"[build_replay_site] ERROR: the saved report is for {name}, not {sys.argv[2]}")
+EOF
+else
+  SYM_ARGS=()
+  [ -n "${BINARY_DIR:-}" ] && SYM_ARGS=(--binary-dir "${BINARY_DIR}")
+  python3 "${REPO_ROOT}/host/ai_postmortem.py" "${MCAP_ABS}" --no-llm --strict "${SYM_ARGS[@]}" \
+    --json-out "${OUT}/report.json" --md-out "${OUT}/report.md" > /dev/null
+fi
 cp "${REPO_ROOT}/host/dashboard/index.html" "${OUT}/index.html"
 cp "${MCAP_ABS}" "${OUT}/recording.mcap"
 cp "${REPO_ROOT}/host/foxglove_studio_layout.json" "${OUT}/foxglove_layout.json"

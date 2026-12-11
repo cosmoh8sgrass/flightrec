@@ -14,6 +14,17 @@ Paste each section into the Devpost field with the same name. Items in `⟨angle
 - **Video:** `⟨YouTube URL⟩`
 - **Target:** QNX SDP 8.0, `x86_64` (QEMU/KVM) and `aarch64le` (`qemu-system-aarch64`, Cortex-A57)
 
+## Gallery (upload in this order; the first is the thumbnail)
+
+| # | Image | Caption |
+| :--- | :--- | :--- |
+| 1 | [`docs/media/gallery-1-title.png`](media/gallery-1-title.png) | qnx-mcap: a crash-safe black box for QNX OS 8.0 |
+| 2 | [`docs/media/gallery-2-architecture.png`](media/gallery-2-architecture.png) | Four processes on QNX: the recorder runs at each sender's priority, and the kernel tells it when a process dies |
+| 3 | [`qnx8-3d-envelope-clamp.png`](../codelab/qnx8-asan-mcap-flightrec/img/qnx8-3d-envelope-clamp.png) | A QNX 8.0 recording in Lichtblick: the AI asks for 42.5 m/s, `veh_ctrl` holds the car at 14.0 |
+| 4 | [`qnx8-3d-safe-stop.png`](../codelab/qnx8-asan-mcap-flightrec/img/qnx8-3d-safe-stop.png) | Two seconds later: the planner crashed and missed its deadline, so `veh_ctrl` brakes to a stop |
+| 5 | [`mission-control.png`](../codelab/qnx8-asan-mcap-flightrec/img/mission-control.png) `⟨retake from the phase5 QNX sample⟩` | Mission Control on the QNX recording: real-time evidence through the crash and the line that crashed |
+| 6 | `⟨terminal screenshot from the QNX run⟩` | On QNX: ASan stops the planner, the kernel's disconnect pulse seals the black box, every CRC passes |
+
 ---
 
 ## Judging criteria at a glance

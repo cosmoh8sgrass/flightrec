@@ -42,6 +42,9 @@ jobs:
       - name: Build the replay from the QNX sample recording
         run: |
           MCAP="$(ls samples/qnx8-asan/flightrec_live_*.mcap | head -n 1)"
+          # A report saved next to the sample was built with the QNX toolchain, which
+          # resolves the ASan frames to the faulting line; this runner has no QNX SDP.
+          if [ -f samples/qnx8-asan/report.json ]; then export REPORT_DIR=samples/qnx8-asan; fi
           ./scripts/build_replay_site.sh "${MCAP}" _site
           grep -q '"QNX' _site/report.json || { echo "the sample was not recorded on QNX"; exit 1; }
 

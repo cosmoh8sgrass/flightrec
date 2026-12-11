@@ -53,6 +53,10 @@ struct flightrec_ocb_s {
   iofunc_ocb_t hdr;
   uint32_t     client_id;
   pid_t        client_pid;
+  char         client_name[FLIGHTREC_MAX_NAME_LEN];
+  unsigned     prio_samples;
+  int          sender_prio;
+  int          handled_prio;
   char         read_snapshot[2048];
   size_t       read_snapshot_len;
 };
@@ -91,6 +95,14 @@ void flightrec_ocb_free(flightrec_ocb_s* ocb) {
 int flightrec_close_ocb(resmgr_context_t* ctp,
                         void* reserved,
                         RESMGR_OCB_T* ocb) {
+  // Printed here, not in flightrec_write(), so no log I/O lands on a client's send path.
+  if (ocb != nullptr && ocb->prio_samples > 0) {
+    std::cout << "[flightrec] Priority inheritance: '" << ocb->client_name << "' (pid "
+              << ocb->client_pid << ") sent at priority " << ocb->sender_prio
+              << "; /dev/flightrec handled it at priority " << ocb->handled_prio
+              << " (lowest of its first " << ocb->prio_samples << " messages)\n"
+              << std::flush;
+  }
   if (g_engine != nullptr && ocb != nullptr && ocb->client_id != 0) {
     g_engine->handle_client_disconnect(ocb->client_id);
     ocb->client_id = 0;
@@ -168,6 +180,22 @@ int flightrec_write(resmgr_context_t* ctp, io_write_t* msg, RESMGR_OCB_T* ocb) {
     g_engine->record_ipc_latency_ns(dur_ns > 0 ? dur_ns : 1);
   }
 
+  // Evidence for message-driven priority inheritance, taken after the timed section:
+  // while handling this message the kernel should run this thread at the sender's
+  // priority, not at --ipc-prio. Server boost can briefly raise it further when a
+  // higher-priority client sends meanwhile, so keep the lowest of the first few.
+  constexpr unsigned kPrioSamples = 8;
+  if (ocb->prio_samples < kPrioSamples && ocb->client_id != 0) {
+    struct sched_param sp {};
+    int policy = 0;
+    if (pthread_getschedparam(pthread_self(), &policy, &sp) == EOK) {
+      const int running = sp.sched_curpriority;
+      ocb->sender_prio = ctp->info.priority;
+      ocb->handled_prio = (ocb->prio_samples == 0) ? running : std::min(ocb->handled_prio, running);
+      ++ocb->prio_samples;
+    }
+  }
+
   _IO_SET_WRITE_NBYTES(ctp, nbytes);
   return _RESMGR_NPARTS(0);
 }
@@ -205,6 +233,8 @@ int flightrec_devctl(resmgr_context_t* ctp, io_devctl_t* msg, RESMGR_OCB_T* ocb)
       }
       uint32_t cid = g_engine->register_client(req, static_cast<int32_t>(ocb->client_pid));
       ocb->client_id = cid;
+      std::memcpy(ocb->client_name, req.client_name, sizeof(ocb->client_name));
+      ocb->client_name[sizeof(ocb->client_name) - 1] = '\0';
       req.client_id_out = cid;
       req.client_pid = static_cast<int32_t>(ocb->client_pid);
       // Use a thread-local reply buffer so SETIOV pointer stays valid on return

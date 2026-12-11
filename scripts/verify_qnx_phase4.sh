@@ -245,6 +245,7 @@ mkdir -p "${LOCAL_ASAN_OUT}"
 # Stale recordings from an earlier run would be picked up by the ls below.
 rm -f "${LOCAL_ASAN_OUT}"/*.mcap
 scp "${SCP_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}:/tmp/qnx_recordings_asan/*.mcap" "${LOCAL_ASAN_OUT}/"
+scp "${SCP_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}:/tmp/qnx_recordings_asan/daemon.log" "${LOCAL_ASAN_OUT}/daemon.log"
 LIVE_LOCAL="$(ls -t "${LOCAL_ASAN_OUT}"/flightrec_live_*.mcap | head -n 1)"
 # --strict exits non-zero unless the verdict is SAFE_CONTAINED or NOMINAL.
 python3 "${REPO_ROOT}/host/ai_postmortem.py" "${LIVE_LOCAL}" --no-llm --strict \
@@ -287,6 +288,12 @@ echo "\$ ${SYM_TOOL} -Cfpe ${SYM_MODULE} ${SYM_OFFSETS}"
 "${SYM_TOOL}" -Cfpe "${REPO_ROOT}/build-qnx-x86_64/${SYM_MODULE}" ${SYM_OFFSETS} | tee "${LOCAL_ASAN_OUT}/symbolized.txt"
 grep -q "trigger_heap_overflow" "${LOCAL_ASAN_OUT}/symbolized.txt"
 echo "[OK] Sealed QNX crash snapshot carries the ASan report; offsets resolve to ai_planner.cpp."
+
+# Last on purpose, so every check above has already run. The recorder samples its
+# receive thread's running priority on each client's first write() and prints it
+# when that client's connection closes or the client dies.
+echo "=== Priority inheritance: /dev/flightrec runs at each sender's priority ==="
+python3 "${REPO_ROOT}/scripts/check_priority_inheritance.py" "${LOCAL_ASAN_OUT}/daemon.log"
 
 echo "=== [4/4] Optional QNX 8.0 aarch64le QEMU execution ==="
 if [ "${VERIFY_AARCH64_QEMU:-0}" = "1" ]; then

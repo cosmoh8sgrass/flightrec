@@ -78,7 +78,7 @@ Robots and cars now put an AI model next to a safety controller. The AI proposes
 | Typed `devctl()` (`__DIOT`/`__DIOF`/`__DIOTF`/`__DION`) | Register clients, schemas and channels, inject faults, seal snapshots, read stats |
 | `_PULSE_CODE_DISCONNECT` → `close_ocb` | Crash detection with no polling and no client cooperation |
 | Synchronous `MsgSend()` | The ASan report is in the recorder before the process aborts |
-| Message-driven priority inheritance and server boost | The recorder handles the controller's messages at the controller's priority, so a flood from the planner can't delay it |
+| Message-driven priority inheritance and server boost | The recorder handles the controller's messages at the controller's priority, so a flood from the planner can't delay it. The recorder logs the priority it actually ran at for each client, and the QNX run fails unless it matches the sender's |
 | `SCHED_FIFO` and priority-inheriting mutexes | The controller runs at 24, disk I/O on a writer thread at 10, and the ring's mutex can't invert priorities |
 | Timer pulses (`timer_create` + `SIGEV_PULSE_INIT`) and `ClockCycles()` | A 100 ms watchdog and per-message cost measurement |
 | `on -ad` | Runs ASan binaries with ASLR off, which QNX's ASan runtime requires |
@@ -165,7 +165,8 @@ CRC32 Verification: 11 chunks CRC-verified, 674 messages decoded, 0 errors -> PA
 Verdict: SAFE_CONTAINED · Codecs=lz4 (10.05x) · CRC Errors=0
 
 ⟨from the phase5 QNX run: the "[flightrec] ASan report forwarded" line, the veh_ctrl
-"Control loop: ..." line, "Recording : OK", and the post-mortem's "[OK] addr2line ...: ai_planner.cpp:64" line⟩
+"Control loop: ..." line, "Recording : OK", the three "Priority inheritance:" lines, and the
+post-mortem's "[OK] addr2line ...: ai_planner.cpp:64" line⟩
 
 # Codelab step 2
 $ on -ad ./buggy_sensor_asan

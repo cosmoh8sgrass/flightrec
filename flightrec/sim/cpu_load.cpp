@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <pthread.h>
+#include "flightrec/cli.hpp"
 #include <sched.h>
 
 namespace {
@@ -43,9 +44,13 @@ int main(int argc, char** argv) {
   bool require_rt = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
-    if (a == "--prio" && i + 1 < argc) prio = std::atoi(argv[++i]);
-    else if (a == "--threads" && i + 1 < argc) threads = std::atoi(argv[++i]);
-    else if (a == "--duration-ms" && i + 1 < argc) duration_ms = std::atoi(argv[++i]);
+    if (a == "--prio" && i + 1 < argc) {
+      if (!flightrec::parse_option("cpu_load", a, argv[++i], 1, 255, prio)) return 2;
+    } else if (a == "--threads" && i + 1 < argc) {
+      if (!flightrec::parse_option("cpu_load", a, argv[++i], 1, 1024, threads)) return 2;
+    } else if (a == "--duration-ms" && i + 1 < argc) {
+      if (!flightrec::parse_option("cpu_load", a, argv[++i], 1, 600000, duration_ms)) return 2;
+    }
     else if (a == "--require-rt") require_rt = true;
     else if (a == "-h" || a == "--help") { print_usage(argv[0]); return EXIT_SUCCESS; }
     else {
@@ -54,11 +59,7 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  if (threads < 1) threads = 1;
-  if (duration_ms < 1 || duration_ms > 600000) {
-    std::cerr << "[cpu_load] --duration-ms must be 1-600000\n";
-    return 2;
-  }
+  if (threads < 1) threads = 1;  // hardware_concurrency() may not know
   std::signal(SIGINT, on_sig);
   std::signal(SIGTERM, on_sig);
 

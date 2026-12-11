@@ -536,6 +536,19 @@ class PosixDaemonTests(unittest.TestCase):
         for bad in ("-1", "3x", ""):
             res = run([binary("flightrec_daemon"), "--max-snapshots", bad])
             self.assertEqual(res.returncode, 2, bad)
+        # atoi() ran these with 3 s, 0, port 0 or priority 0 instead of refusing them.
+        for name, opt, bad in (("flightrec_daemon", "--posttrigger-ms", "2s"),
+                               ("flightrec_daemon", "--ipc-prio", "high"),
+                               ("flightrec_daemon", "--live-port", "98x"),
+                               ("veh_ctrl", "--duration-ms", "3s"),
+                               ("veh_ctrl", "--udp-port", "port"),
+                               ("ai_planner", "--fault-after-ms", "soon"),
+                               ("perception_sim", "--duration-ms", "-5"),
+                               ("cpu_load", "--threads", "all")):
+            with self.subTest(name=name, opt=opt, bad=bad):
+                res = run([binary(name), opt, bad], timeout=5)
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn(opt, res.stderr)
 
     def test_taken_udp_port_is_a_startup_error(self) -> None:
         d = self.start().wait_ready()

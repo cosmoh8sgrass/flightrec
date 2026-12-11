@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include "flightrec/client.hpp"
+#include "flightrec/cli.hpp"
 #include "flightrec/foxglove_schemas.hpp"
 #include "flightrec/sanitizer_report.hpp"
 
@@ -96,9 +97,13 @@ int main(int argc, char** argv) {
     std::string a = argv[i];
     if (a == "--device" && i + 1 < argc) device_path = argv[++i];
     else if (a == "--fault-mode" && i + 1 < argc) fault_mode = argv[++i];
-    else if (a == "--fault-after-ms" && i + 1 < argc) fault_after_ms = std::atoi(argv[++i]);
-    else if (a == "--duration-ms" && i + 1 < argc) duration_ms = std::atoi(argv[++i]);
-    else if (a == "--udp-port" && i + 1 < argc) udp_port = std::atoi(argv[++i]);
+    else if (a == "--fault-after-ms" && i + 1 < argc) {
+      if (!flightrec::parse_option("ai_planner", a, argv[++i], 0, 86400000, fault_after_ms)) return 2;
+    } else if (a == "--duration-ms" && i + 1 < argc) {
+      if (!flightrec::parse_option("ai_planner", a, argv[++i], 0, 86400000, duration_ms)) return 2;
+    } else if (a == "--udp-port" && i + 1 < argc) {
+      if (!flightrec::parse_option("ai_planner", a, argv[++i], 1, 65535, udp_port)) return 2;
+    }
     else if (a == "-h" || a == "--help") { print_usage(argv[0]); return EXIT_SUCCESS; }
     else {
       std::cerr << "[ai_planner] Unknown option or missing value: " << a << "\n";

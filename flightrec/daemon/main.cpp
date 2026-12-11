@@ -7,6 +7,7 @@
 
 #include "flightrec_engine.hpp"
 #include "mcap_sink.hpp"
+#include "flightrec/cli.hpp"
 
 namespace {
 
@@ -66,29 +67,24 @@ int main(int argc, char** argv) {
     } else if (arg == "--compression" && i + 1 < argc) {
       cfg.compression = argv[++i];
     } else if (arg == "--live-port" && i + 1 < argc) {
-      const int port = std::atoi(argv[++i]);
-      if (port < 0 || port > 65535) {
-        std::cerr << "[flightrec] --live-port must be 0-65535\n";
-        return 2;
-      }
+      int port = 0;
+      if (!flightrec::parse_option("flightrec", arg, argv[++i], 0, 65535, port)) return 2;
       cfg.live_tcp_port = static_cast<uint16_t>(port);
     } else if (arg == "--pretrigger" && i + 1 < argc) {
       // Each slot preallocates a full 16 KiB payload, and 0 slots would divide by zero.
-      const int slots = std::atoi(argv[++i]);
-      if (slots < 1 || slots > 20000) {
-        std::cerr << "[flightrec] --pretrigger must be 1-20000 slots\n";
-        return 2;
-      }
+      int slots = 0;
+      if (!flightrec::parse_option("flightrec", arg, argv[++i], 1, 20000, slots)) return 2;
       cfg.pretrigger_slots = static_cast<size_t>(slots);
     } else if (arg == "--posttrigger-ms" && i + 1 < argc) {
-      int v = std::atoi(argv[++i]);
-      if (v < 0) v = 0;
-      if (v > 60000) v = 60000;
+      int v = 0;
+      if (!flightrec::parse_option("flightrec", arg, argv[++i], 0, 60000, v)) return 2;
       cfg.posttrigger_ms = static_cast<uint32_t>(v);
     } else if (arg == "--ipc-prio" && i + 1 < argc) {
-      ipc_rt_priority = std::atoi(argv[++i]);
+      if (!flightrec::parse_option("flightrec", arg, argv[++i], 1, 255, ipc_rt_priority)) return 2;
     } else if (arg == "--writer-prio" && i + 1 < argc) {
-      cfg.writer_rt_priority = std::atoi(argv[++i]);
+      if (!flightrec::parse_option("flightrec", arg, argv[++i], 1, 255, cfg.writer_rt_priority)) {
+        return 2;
+      }
     } else if ((arg == "--max-snapshots" || arg == "--max-snapshot-mb") && i + 1 < argc) {
       unsigned long long v = 0;
       if (!parse_count(argv[++i], v) || v > (1ULL << 40)) {

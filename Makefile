@@ -87,7 +87,7 @@ $(BUILD_DIR)/ai_planner: flightrec/sim/ai_planner.cpp $(DEPS) | $(BUILD_DIR)
 	$(CXX) $(ALL_CXXFLAGS) $(INCLUDES) $< -o $@ $(ALL_LDLIBS)
 
 $(BUILD_DIR)/cpu_load: flightrec/sim/cpu_load.cpp $(DEPS) | $(BUILD_DIR)
-	$(CXX) $(ALL_CXXFLAGS) $< -o $@ $(ALL_LDLIBS)
+	$(CXX) $(ALL_CXXFLAGS) -I$(FLIGHTREC_INC) $< -o $@ $(ALL_LDLIBS)
 
 $(BUILD_DIR)/secpol_verify: flightrec/qnx/secpol_verify.cpp $(DEPS) | $(BUILD_DIR)
 	$(CXX) $(ALL_CXXFLAGS) $(INCLUDES) $< -o $@ $(ALL_LDLIBS)

@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include "flightrec/client.hpp"
+#include "flightrec/cli.hpp"
 #include "flightrec/foxglove_schemas.hpp"
 
 namespace {
@@ -164,9 +165,13 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--device" && i + 1 < argc) device_path = argv[++i];
-    else if (a == "--udp-port" && i + 1 < argc) udp_port = std::atoi(argv[++i]);
-    else if (a == "--rt-prio" && i + 1 < argc) rt_prio = std::atoi(argv[++i]);
-    else if (a == "--duration-ms" && i + 1 < argc) duration_ms = std::atoi(argv[++i]);
+    else if (a == "--udp-port" && i + 1 < argc) {
+      if (!flightrec::parse_option("veh_ctrl", a, argv[++i], 1, 65535, udp_port)) return 2;
+    } else if (a == "--rt-prio" && i + 1 < argc) {
+      if (!flightrec::parse_option("veh_ctrl", a, argv[++i], 1, 255, rt_prio)) return 2;
+    } else if (a == "--duration-ms" && i + 1 < argc) {
+      if (!flightrec::parse_option("veh_ctrl", a, argv[++i], 0, 86400000, duration_ms)) return 2;
+    }
     else if (a == "-h" || a == "--help") { print_usage(argv[0]); return EXIT_SUCCESS; }
     else {
       std::cerr << "[veh_ctrl] Unknown option or missing value: " << a << "\n";

@@ -55,6 +55,7 @@ target_include_directories(ai_planner PRIVATE flightrec/include)
 target_link_libraries(ai_planner PRIVATE Threads::Threads ${FLIGHTREC_PLATFORM_LIBS})
 
 add_executable(cpu_load flightrec/sim/cpu_load.cpp)
+target_include_directories(cpu_load PRIVATE flightrec/include)
 target_link_libraries(cpu_load PRIVATE Threads::Threads)
 
 add_executable(secpol_verify flightrec/qnx/secpol_verify.cpp)

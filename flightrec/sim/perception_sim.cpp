@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "flightrec/client.hpp"
+#include "flightrec/cli.hpp"
 #include "flightrec/foxglove_schemas.hpp"
 
 namespace {
@@ -27,7 +28,9 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--device" && i + 1 < argc) device_path = argv[++i];
-    else if (a == "--duration-ms" && i + 1 < argc) duration_ms = std::atoi(argv[++i]);
+    else if (a == "--duration-ms" && i + 1 < argc) {
+      if (!flightrec::parse_option("perception_sim", a, argv[++i], 0, 86400000, duration_ms)) return 2;
+    }
     else {
       const bool help = a == "-h" || a == "--help";
       if (!help) std::cerr << "[perception_sim] Unknown option or missing value: " << a << "\n";

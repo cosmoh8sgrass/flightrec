@@ -30,6 +30,9 @@ void print_usage(const char* prog) {
             << "  --max-snapshots <n>     Keep at most n incident_*.mcap files, deleting the oldest;\n"
             << "                          the newest crash snapshot is always kept (default: 0 = no limit)\n"
             << "  --max-snapshot-mb <mb>  Same, by total size of incident_*.mcap files (default: 0 = no limit)\n"
+            << "  --flush-ms <ms>         Write and fsync the live recording at least this often, which bounds\n"
+            << "                          what a power cut or a killed recorder loses (default: 500, 0 = only\n"
+            << "                          when a 64 KiB chunk fills)\n"
             << "  --untrusted-rate-limit <n>  Messages per second a client registered as UNTRUSTED_AI or\n"
             << "                          DIAGNOSTICS may write; more get EAGAIN (default: 200, 0 = no limit)\n";
 }
@@ -96,6 +99,13 @@ int main(int argc, char** argv) {
       } else {
         cfg.max_snapshot_bytes = static_cast<uint64_t>(v) * 1024 * 1024;
       }
+    } else if (arg == "--flush-ms" && i + 1 < argc) {
+      unsigned long long v = 0;
+      if (!parse_count(argv[++i], v) || v > 3600000) {
+        std::cerr << "[flightrec] --flush-ms must be 0-3600000 milliseconds\n";
+        return 2;
+      }
+      cfg.flush_ms = static_cast<uint32_t>(v);
     } else if (arg == "--untrusted-rate-limit" && i + 1 < argc) {
       unsigned long long v = 0;
       if (!parse_count(argv[++i], v) || v > 1000000) {

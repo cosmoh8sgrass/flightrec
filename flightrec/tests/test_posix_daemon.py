@@ -509,6 +509,41 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertEqual({t["blackbox_gaps"] for t in telem}, {1})
         self.assertTrue(all(t["blackbox_unrecorded_ticks"] >= 15 for t in telem), telem[0])
 
+    def test_killed_recorder_loses_at_most_the_flush_interval_and_is_recoverable(self) -> None:
+        d = self.start().wait_ready()  # default --flush-ms 500
+        quiet = Conn(d.sock)
+        self.addCleanup(quiet.close)
+        self.assertEqual(quiet.register("quiet_sensor"), 0)
+        ch = quiet.channel("/quiet/heartbeat")
+        # 10 Hz for 3 s is a few KiB: a 64 KiB chunk would not fill for minutes.
+        for seq in range(1, 31):
+            self.assertEqual(quiet.publish(ch, seq, json.dumps({"seq": seq}).encode()), 0)
+            time.sleep(0.1)
+        killed_ns = time.time_ns()
+        d.proc.kill()  # SIGKILL: no DataEnd, summary or Footer gets written
+        d.proc.wait()
+        live = max(d.out.glob("flightrec_live_*.mcap"))
+        info = binary("qnx_mcap_info")
+        self.assertEqual(run([info, "--verify-crc", str(live)]).returncode, 1,
+                         "a file without a Footer must not pass verification")
+
+        recovered = self.tmp / "recovered.mcap"
+        res = run([info, "--recover", str(recovered), str(live)])
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        check = run([info, "--verify-crc", str(recovered)])
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+        parsed = read_mcap_file(recovered)
+        self.assertTrue(parsed.has_valid_footer)
+        prov = {m.name: m.metadata for m in parsed.metadata}["flightrec_recovery"]
+        self.assertEqual(prov["source_had_footer"], "false")
+        topic = {cid: ch.topic for cid, ch in parsed.channels.items()}
+        beats = [m for m in parsed.messages if topic[m.channel_id] == "/quiet/heartbeat"]
+        self.assertGreaterEqual(len(beats), 20, res.stdout)
+        # 500 ms flush interval + the writer's 20 ms wake-up + scheduling slack.
+        gap_ms = (killed_ns - max(m.log_time for m in beats)) / 1e6
+        self.assertLess(gap_ms, 1000, f"the last {gap_ms:.0f} ms before the kill were lost")
+
     def test_compression_label_matches_the_file(self) -> None:
         bad = self.start("--compression", "lz5", sock=self.tmp / "bad.sock", out=self.tmp / "bad")
         self.assertEqual(bad.exit_code_within(5), 1)

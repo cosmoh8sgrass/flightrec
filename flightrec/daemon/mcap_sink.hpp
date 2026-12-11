@@ -41,6 +41,10 @@ struct SinkConfig {
   // looping fault would otherwise fill it, and then no later crash could be recorded.
   size_t max_snapshots = 0;
   uint64_t max_snapshot_bytes = 0;
+  // The live file's open chunk reaches disk (write + fsync) when it is full or when its
+  // oldest message is this old. On a quiet system a 64 KiB chunk can take minutes to
+  // fill, and a power cut or a killed recorder loses all of it. 0 = only when full.
+  uint32_t flush_ms = 500;
 };
 
 // Decoupled MCAP writer + pre-trigger black-box snapshotter + live TCP mirror.

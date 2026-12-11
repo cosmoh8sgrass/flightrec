@@ -12,6 +12,7 @@
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <sstream>
 
 #include <arpa/inet.h>
@@ -706,6 +707,7 @@ class McapSink::Impl {
     configure_writer_priority();
     while (running_.load(std::memory_order_acquire)) {
       bool worked = drain_once();
+      flush_if_due();
       process_pending_snapshots();
       if (!worked) {
         std::unique_lock<std::mutex> lock(cv_mu_);
@@ -735,10 +737,25 @@ class McapSink::Impl {
           messages_written_.fetch_add(1, std::memory_order_relaxed);
           bytes_written_.store(durable_writer_.size(), std::memory_order_relaxed);
         }
+        if (!unflushed_since_) unflushed_since_ = std::chrono::steady_clock::now();
       }
       broadcast_message_live(slot);
     }
     return did_work;
+  }
+
+  // Writes the open chunk once its oldest message is flush_ms old (see SinkConfig).
+  void flush_if_due() {
+    if (cfg_.flush_ms == 0) return;
+    std::lock_guard<std::mutex> wlock(writer_mu_);
+    if (!unflushed_since_ ||
+        std::chrono::steady_clock::now() - *unflushed_since_ <
+            std::chrono::milliseconds(cfg_.flush_ms)) {
+      return;
+    }
+    writer_.closeLastChunk();  // write() + fsync() through DurableFileWriter::flush()
+    bytes_written_.store(durable_writer_.size(), std::memory_order_relaxed);
+    unflushed_since_.reset();
   }
 
   // ---- Lightweight non-blocking TCP mirror for host foxglove_bridge.py ----
@@ -929,6 +946,8 @@ class McapSink::Impl {
   std::mutex cv_mu_;
   std::condition_variable cv_;
   std::thread writer_thread_;
+  // When the first message not yet on disk was written into the open chunk (writer_mu_).
+  std::optional<std::chrono::steady_clock::time_point> unflushed_since_;
 
   std::atomic<uint64_t> messages_ingested_{0};
   std::atomic<uint64_t> messages_written_{0};

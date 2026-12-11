@@ -176,7 +176,13 @@ wait $PPID_S
 echo "=== cat /dev/flightrec ==="
 cat /dev/flightrec
 echo "=== flightrec_ctl status ==="
-/tmp/qnx_mcap/flightrec_ctl status
+/tmp/qnx_mcap/flightrec_ctl status > /tmp/qnx_recordings_asan/ctl_status.txt
+cat /tmp/qnx_recordings_asan/ctl_status.txt
+# The Recording line comes from a read() of /dev/flightrec, a path only QNX exercises.
+if ! grep -q "^Recording  *: OK" /tmp/qnx_recordings_asan/ctl_status.txt; then
+  echo "ERROR: flightrec_ctl status did not print \"Recording : OK\" (missing line = its read of /dev/flightrec failed)"
+  exit 1
+fi
 
 kill -INT $DPID
 wait $DPID
@@ -199,12 +205,27 @@ if grep -q "recording is incomplete" /tmp/qnx_recordings_asan/daemon.log; then
   exit 1
 fi
 
+# qnx_mcap_info exits 0 for a CRC the writer never stored; the recorder always stores both.
+verify_crc() {
+  if ! /tmp/qnx_mcap/qnx_mcap_info --verify-crc "$1" > /tmp/qnx_recordings_asan/info.txt; then
+    cat /tmp/qnx_recordings_asan/info.txt
+    echo "ERROR: qnx_mcap_info --verify-crc failed on $1"
+    exit 1
+  fi
+  cat /tmp/qnx_recordings_asan/info.txt
+  if ! grep -q "^Data section CRC  *: PASS" /tmp/qnx_recordings_asan/info.txt ||
+     ! grep -q "^Summary CRC  *: PASS" /tmp/qnx_recordings_asan/info.txt; then
+    echo "ERROR: $1 lacks a data-section or summary CRC"
+    exit 1
+  fi
+}
+
 LIVE_MCAP=$(ls -t /tmp/qnx_recordings_asan/flightrec_live_*.mcap | head -n 1)
-/tmp/qnx_mcap/qnx_mcap_info --verify-crc "$LIVE_MCAP"
+verify_crc "$LIVE_MCAP"
 
 echo "=== ASan report read back from the sealed crash snapshot, on target ==="
 CRASH_MCAP=$(ls /tmp/qnx_recordings_asan/incident_*_crash_ai_planner.mcap | head -n 1)
-/tmp/qnx_mcap/qnx_mcap_info --verify-crc "$CRASH_MCAP"
+verify_crc "$CRASH_MCAP"
 /tmp/qnx_mcap/qnx_mcap_info --topic /flightrec/logs "$CRASH_MCAP" > /tmp/qnx_recordings_asan/logs_dump.txt
 grep -A 6 "FATAL ai_planner" /tmp/qnx_recordings_asan/logs_dump.txt
 grep -q "ERROR: AddressSanitizer: heap-buffer-overflow" /tmp/qnx_recordings_asan/logs_dump.txt

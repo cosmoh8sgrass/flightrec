@@ -8,7 +8,7 @@ flowchart LR
         AI["ai_planner / ai_planner_asan (Untrusted AI)"]
         PERC["perception_sim (3D Corridor & Obstacles)"]
         CTRL["veh_ctrl (SCHED_FIFO prio 24, Simplex Envelope)"]
-        FR["/dev/flightrec Resource Manager (IPC prio 20)"]
+        FR["/dev/flightrec Resource Manager (runs at each sender's priority)"]
         RING["Pre-allocated Ring Queue + Rolling Black-Box Window"]
         WR["MCAP Writer Thread (SCHED_FIFO prio 10, DurableFileWriter fsync)"]
         DISK[("incident_*.mcap + flightrec_live_*.mcap")]
@@ -53,6 +53,7 @@ For reviewers verifying real QNX OS 8.0 usage:
 
 ## Why a Real-Time OS (QNX 8.0) Is Essential
 
-1. **Decoupled Priority Isolation:** Telemetry disk writes (`fsync()`, chunk CRC32, LZ4/Zstd compression) run on a lower-priority `SCHED_FIFO` writer thread (`10`) behind a pre-allocated mutex-guarded ring buffer, keeping slow filesystem I/O off the `/dev/flightrec` IPC handler (`20`) and the `veh_ctrl` safety loop (`24`).
-2. **Microkernel-Guaranteed Crash Capture:** When an untrusted AI process terminates abruptly (AddressSanitizer abort, `SIGSEGV`, or `kill -9`), QNX Neutrino delivers `_PULSE_CODE_DISCONNECT` directly to `/dev/flightrec`'s `close_ocb`, sealing an `fsync()`-durable `.mcap` snapshot of the rolling pre-fault and post-fault window while `veh_ctrl` stays alive and smoothly stops the vehicle.
-3. **Composable Least-Privilege Boundary:** The compiled `flightrec.secpol` (`secpol.bin`) gives integrators a boot-time QNX security policy confining `ai_planner_t` to connecting only to `flightrec_t:channel` while denying pathspace attach and elevated `priority` ranges.
+1. **Priority follows the sender, end to end:** A `write()` to `/dev/flightrec` is a synchronous message. The receive thread inherits the sender's priority ([QNX 8.0: priority inheritance and messages](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.sys_arch/topic/ipc_Priority_inheritance_messages.html)), so `veh_ctrl`'s messages (`SCHED_FIFO` 24) are handled at 24 and the untrusted planner's at its own lower priority. Messages are received in priority order, and if the controller sends while the single receive thread is busy, the kernel boosts that thread ([server boost](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.sys_arch/topic/ipc_Server_boost.html)). Handling a message only copies it into a pre-allocated ring; disk writes, `fsync()`, chunk CRC32 and LZ4/Zstd compression run on a `SCHED_FIFO` 10 writer thread. The ring's mutex uses QNX's default `PTHREAD_PRIO_INHERIT` protocol ([mutexes](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.sys_arch/topic/kernel_Mutexes.html)). Schema and channel registration do take the writer's lock, so a client can wait on a chunk flush while it registers at startup, never while it publishes.
+2. **Measured, not assumed:** `veh_ctrl` sleeps to absolute `CLOCK_MONOTONIC` deadlines and records each tick's wake-up jitter and the time it spent logging (`loop_jitter_us`, `log_cost_us`, `loop_overruns` in `/vehicle/telemetry`). `host/ai_postmortem.py` reports them overall and for the ticks after the crash, while the snapshot is sealed.
+3. **Microkernel-Guaranteed Crash Capture:** When an untrusted AI process terminates abruptly (AddressSanitizer abort, `SIGSEGV`, or `kill -9`), QNX Neutrino delivers `_PULSE_CODE_DISCONNECT` directly to `/dev/flightrec`'s `close_ocb`, sealing an `fsync()`-durable `.mcap` snapshot of the rolling pre-fault and post-fault window while `veh_ctrl` stays alive and smoothly stops the vehicle.
+4. **Composable Least-Privilege Boundary:** The compiled `flightrec.secpol` (`secpol.bin`) gives integrators a boot-time QNX security policy confining `ai_planner_t` to connecting only to `flightrec_t:channel` while denying pathspace attach and elevated `priority` ranges.

@@ -10,7 +10,10 @@
 //      resmgr_msgread() / SETIOV scatter-gather replies for large JSON schemas
 //   5. Deterministic 100 ms kernel timer pulse (pulse_attach + SIGEV_PULSE_INIT +
 //      timer_create(CLOCK_MONOTONIC)) for AI-planner stall/watchdog detection
-//   6. Real-time SCHED_FIFO priority separation (IPC handler > MCAP disk writer)
+//   6. Client-driven priority: the receive thread inherits each sender's priority
+//      (message-driven priority inheritance), so veh_ctrl's messages are handled at
+//      its priority and the untrusted planner's at the planner's. Handling a message
+//      only copies it into the ring; disk I/O stays on the lower-priority writer.
 
 #if defined(__QNX__) || defined(__QNXNTO__)
 
@@ -317,7 +320,8 @@ int run_flightrec_server(FlightRecEngine& engine,
   g_engine = &engine;
   g_stop_flag = &stop_flag;
 
-  // Elevate IPC dispatch thread priority (SCHED_FIFO) above MCAP disk writer
+  // SCHED_FIFO at --ipc-prio until the first message; from then on the kernel runs
+  // this thread at the priority of the client whose message it is handling.
   struct sched_param sp {};
   sp.sched_priority = ipc_rt_priority;
   (void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);

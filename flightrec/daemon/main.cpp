@@ -23,7 +23,8 @@ void print_usage(const char* prog) {
             << "  --live-port <port>      TCP port for Foxglove live mirror, 0 to disable (default: 9876)\n"
             << "  --pretrigger <slots>    Pre-fault rolling history slots (default: 1200)\n"
             << "  --posttrigger-ms <ms>   Post-fault capture delay before sealing incident .mcap (default: 0)\n"
-            << "  --ipc-prio <prio>       QNX SCHED_FIFO priority for IPC receiver (default: 20)\n"
+            << "  --ipc-prio <prio>       QNX SCHED_FIFO priority of the IPC receive thread before its first\n"
+            << "                          message; it then runs at each sender's priority (default: 20)\n"
             << "  --writer-prio <prio>    QNX SCHED_FIFO priority for MCAP writer (default: 10)\n";
 }
 

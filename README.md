@@ -26,15 +26,27 @@ A hands-on [codelab](codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.m
 
 Four processes run on QNX: a safety controller (`veh_ctrl`), a perception simulator, an untrusted AI planner, and `/dev/flightrec`.
 
-1. The planner asks for **42.5 m/s**. `veh_ctrl` clamps the vehicle to **14.0 m/s** and logs an `ENVELOPE_BREACH`.
+1. `veh_ctrl` holds the vehicle still until the planner's first command. The planner then asks for **42.5 m/s**. `veh_ctrl` clamps the vehicle to **14.0 m/s** and logs an `ENVELOPE_BREACH`.
 2. The planner then overflows a heap buffer. **ASan catches it.** Before ASan aborts the process, the planner sends ASan's full report into `/dev/flightrec` (a `FATAL` log plus a `SANITIZER` fault marker).
 3. The planner dies. The QNX kernel delivers **`_PULSE_CODE_DISCONNECT`** to `/dev/flightrec`, which seals `incident_002_crash_ai_planner.mcap`. The ASan report is already inside it.
-4. `veh_ctrl` sees the planner miss its 350 ms deadline and **brakes to a stop**. Nothing else crashes.
+4. `veh_ctrl` sees the planner miss its 350 ms deadline and **brakes to a stop**. Nothing else crashes. Its 20 Hz loop records its own wake-up jitter and logging cost through all of this, so the recording shows whether the crash or the seal disturbed it.
 5. On the host, the recording opens in Foxglove or Lichtblick in 3D. The AI post-mortem reads the sealed file and names the memory error, the faulting frame and the time to stop. On QNX, where frames are `module+offset`, it prints the exact `ntox86_64-addr2line` command that resolves them.
+
+## Who needs this
+
+Robots and cars now put an AI model next to a safety controller: the AI proposes, the controller enforces limits. When the AI misbehaves or crashes, someone has to show what happened, and more and more often the law asks for that record.
+
+- **QNX's own markets.** QNX runs in more than 275 million vehicles ([QNX, Dec 2025](https://www.automotiveworld.com/news/qnx-software-now-embedded-in-275-million-vehicles/)), and QNX's functional-safety platform for robots exists to run safety systems and AI workloads on one machine ([QNX with Intel and NexCOBOT](https://builders.intel.com/docs/networkbuilders/qnx-launches-functional-safety-platform-to-consolidate-safety-systems-and-ai-workloads-1744112782.pdf)). That is the setup this demo models.
+- **Regulation asks for automatic logs.** The EU AI Act requires high-risk AI systems to "technically allow for the automatic recording of events (logs) over the lifetime of the system" ([Article 12](https://ai-act-service-desk.ec.europa.eu/en/ai-act/article-12)). AI that acts as a safety component of machinery, such as a vision system that safe-stops a robot cell, can fall in that class ([Annex I](https://ai-act-service-desk.ec.europa.eu/en/ai-act/annex-1)). For cars, UN Regulation No. 157 requires automated lane keeping systems to store occurrences such as minimum risk manoeuvres in a Data Storage System for Automated Driving ([R157 as published in the EU Official Journal](https://eur-lex.europa.eu/eli/reg/2021/389/oj/eng)).
+- **The format teams already use.** MCAP has been the default ROS 2 bag format since ROS 2 Iron ([rosbag2](https://github.com/ros2/rosbag2/blob/rolling/README.md)), so the recordings open in Foxglove and Lichtblick with no converter.
+
+`/dev/flightrec` is that record for a QNX system: always on, sealed by the kernel when a process dies, CRC-checked, and holding the crashed process's own explanation.
 
 ## Why it needs a real-time OS
 
-- **Recording never blocks the control loop.** Disk writes, `fsync()`, CRC32 and compression run on a `SCHED_FIFO` priority 10 writer thread behind a pre-allocated ring. The `/dev/flightrec` handler runs at 20 and `veh_ctrl` at 24.
+- **The AI can't slow down the controller's logging.** A `write()` to `/dev/flightrec` is a synchronous QNX message, and the recorder's receive thread takes the priority of whoever sent it ([priority inheritance](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.sys_arch/topic/ipc_Priority_inheritance_messages.html)). `veh_ctrl`'s messages are handled at its `SCHED_FIFO` priority 24 and the untrusted planner's at its own lower priority. Messages are received in priority order, and when the controller sends while the recorder's receive thread is busy with the planner, the kernel boosts that thread to 24 at once ([server boost](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.sys_arch/topic/ipc_Server_boost.html)). A flood from the planner can't queue ahead of the controller.
+- **Disk I/O never runs on the controller's time.** Handling a message only copies it into a pre-allocated ring. Writes, `fsync()`, CRC32 and compression happen on a `SCHED_FIFO` priority 10 writer thread. The ring's mutex uses QNX's default priority inheritance ([mutexes](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.sys_arch/topic/kernel_Mutexes.html)), so the writer can't keep a higher-priority thread waiting for long.
+- **Measured on every run.** `veh_ctrl` sleeps to absolute `CLOCK_MONOTONIC` deadlines and records each tick's wake-up jitter and logging cost in the recording. The post-mortem and Mission Control report both, including the ticks after the crash while the snapshot is sealed and `fsync()`ed.
 - **Crash detection comes from the kernel, not from polling.** Every client holds an open file descriptor to `/dev/flightrec`. When a client dies without unregistering, Neutrino tells the resource manager through `close_ocb`. It doesn't matter whether ASan, `SIGSEGV` or `kill -9` killed it.
 - **The report gets out before the process dies.** `write()` and `devctl()` to a resource manager are synchronous `MsgSend()` calls. Once the ASan callback returns, the report is already in the recorder's ring.
 
@@ -46,7 +58,7 @@ flowchart LR
         AI["ai_planner_asan<br/>(untrusted AI)"]
         PERC["perception_sim"]
         CTRL["veh_ctrl<br/>SCHED_FIFO 24, safety envelope"]
-        FR["/dev/flightrec<br/>resource manager, prio 20"]
+        FR["/dev/flightrec<br/>resource manager, runs at each sender's priority"]
         RING["pre-allocated ring<br/>+ pre/post-trigger window"]
         WR["MCAP writer thread<br/>SCHED_FIFO 10, fsync"]
         DISK[("flightrec_live_*.mcap<br/>incident_*.mcap")]

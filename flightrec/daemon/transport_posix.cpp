@@ -79,8 +79,13 @@ void handle_client_session(int cfd, FlightRecEngine& engine, std::atomic<bool>& 
 
   uint32_t client_id = 0;
   std::vector<uint8_t> payload_buf;
+  bool recorder_stopping = false;
 
-  while (!stop_flag.load(std::memory_order_acquire)) {
+  for (;;) {
+    if (stop_flag.load(std::memory_order_acquire)) {
+      recorder_stopping = true;
+      break;
+    }
     struct pollfd pfd { cfd, POLLIN, 0 };
     int prc = ::poll(&pfd, 1, 100);
     if (prc == 0) continue;
@@ -228,7 +233,13 @@ void handle_client_session(int cfd, FlightRecEngine& engine, std::atomic<bool>& 
 
   ::close(cfd);
   if (client_id != 0) {
-    engine.handle_client_disconnect(client_id);
+    // On QNX the dispatch loop just stops, so no close_ocb runs at shutdown; closing
+    // the session here must not look like the client crashed either.
+    if (recorder_stopping) {
+      engine.release_client_at_shutdown(client_id);
+    } else {
+      engine.handle_client_disconnect(client_id);
+    }
   }
 }
 

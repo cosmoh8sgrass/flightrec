@@ -138,6 +138,23 @@ class FlightRecEngine {
     }
   }
 
+  // The recorder itself is stopping with the client still connected: not a crash.
+  void release_client_at_shutdown(uint32_t client_id) {
+    std::string name;
+    int32_t pid = 0;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      auto it = clients_.find(client_id);
+      if (it == clients_.end()) return;
+      name = it->second.name;
+      pid = it->second.pid;
+      clients_.erase(it);
+    }
+    sink_.emit_log(2, name,
+                   "'" + name + "' (pid=" + std::to_string(pid) +
+                       ") was still connected when the recorder stopped; not a crash");
+  }
+
   // Invoked every 100 ms by QNX timer pulse (SIGEV_PULSE) or POSIX watchdog thread.
   void check_watchdogs() {
     const uint64_t now = mono_ms();

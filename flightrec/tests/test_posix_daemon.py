@@ -371,6 +371,20 @@ class PosixDaemonTests(unittest.TestCase):
         logs = [json.loads(m.data)["message"] for m in live.messages if topic[m.channel_id] == "/flightrec/logs"]
         self.assertTrue(any("Refusing messages from 'planner'" in m for m in logs), logs)
 
+    def test_stopping_the_recorder_does_not_report_its_clients_as_crashed(self) -> None:
+        d = self.start().wait_ready()
+        ctrl = Conn(d.sock)
+        self.addCleanup(ctrl.close)
+        self.assertEqual(ctrl.register("ctrl", timeout_ms=2000, criticality=2), 0)
+        self.assertEqual(d.stop(), 0)  # Ctrl-C while the controller is still connected
+        self.assertNotIn("CRASH DETECTED", d.text())
+        self.assertEqual([p.name for p in d.out.glob("incident_*.mcap")], [])
+        live = read_mcap_file(next(d.out.glob("flightrec_live_*.mcap")))
+        topic = {cid: ch.topic for cid, ch in live.channels.items()}
+        self.assertEqual([m for m in live.messages if topic[m.channel_id] == "/flightrec/faults"], [])
+        logs = [json.loads(m.data)["message"] for m in live.messages if topic[m.channel_id] == "/flightrec/logs"]
+        self.assertTrue(any("still connected when the recorder stopped" in m for m in logs), logs)
+
     def test_connections_that_never_register_share_the_untrusted_limit(self) -> None:
         d = self.start("--untrusted-rate-limit", "50").wait_ready()
         anon_a, anon_b, sensor = Conn(d.sock), Conn(d.sock), Conn(d.sock)

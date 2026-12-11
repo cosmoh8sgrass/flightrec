@@ -80,12 +80,19 @@
       background: #1d2a42; color: var(--text); border: 1px solid #32466a;
       border-radius: 7px; padding: 6px 12px; font-size: 0.82rem; cursor: pointer;
     }
-    button:hover, label.btn:hover { background: #263858; }
+    button:hover, label.btn:hover, a.btn-link:hover { background: #263858; }
+    a.btn-link {
+      background: #1d2a42; color: var(--text); border: 1px solid #32466a; text-decoration: none;
+      border-radius: 7px; padding: 6px 12px; font-size: 0.82rem;
+    }
+    a.btn-link[hidden] { display: none; }
     input[type="range"] { flex: 1; min-width: 140px; }
     .summary-box {
       background: #0d1421; border-left: 3px solid var(--cyan);
       padding: 12px 14px; border-radius: 6px; line-height: 1.5; font-size: 0.9rem;
     }
+    .table-wrap { overflow-x: auto; }
+    .card { min-width: 0; }
     table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
     th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #1e293d; }
     th { color: var(--muted); font-weight: 600; }
@@ -116,6 +123,8 @@
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <span id="verdictPill" class="pill" role="status" aria-live="polite">Loading report…</span>
       <label class="btn">Load report.json<input id="fileInput" type="file" accept=".json" style="display:none" /></label>
+      <a id="mcapLink" class="btn-link" href="recording.mcap" download hidden>Download recording (.mcap)</a>
+      <a id="layoutLink" class="btn-link" href="foxglove_layout.json" download hidden>Foxglove / Lichtblick layout</a>
       <button id="exportMdBtn">Export Report (.md)</button>
       <button id="wsBtn">Connect Live WS</button>
     </div>
@@ -209,18 +218,18 @@
 
     <div class="card span-6">
       <h2>QNX Fault Markers (<code>/flightrec/faults</code>)</h2>
-      <table>
+      <div class="table-wrap"><table>
         <thead><tr><th>t (s)</th><th>Kind</th><th>Source</th><th>Reason</th></tr></thead>
         <tbody id="faultRows"><tr><td colspan="4" style="color:var(--muted)">No faults loaded</td></tr></tbody>
-      </table>
+      </table></div>
     </div>
 
     <div class="card span-6">
       <h2>Safety Mode Transitions</h2>
-      <table>
+      <div class="table-wrap"><table>
         <thead><tr><th>t (s)</th><th>From</th><th>To</th><th>Actual</th><th>AI Cmd</th></tr></thead>
         <tbody id="transRows"><tr><td colspan="5" style="color:var(--muted)">No transitions loaded</td></tr></tbody>
-      </table>
+      </table></div>
     </div>
   </div>
 
@@ -749,6 +758,14 @@ fetch('config.json')
     document.getElementById('liveNote').hidden = false;
     for (const el of document.querySelectorAll('#liveCard button, #liveCard input, #wsBtn')) el.disabled = true;
   });
+
+// A static replay ships the recording and the Foxglove layout next to the page.
+for (const id of ['mcapLink', 'layoutLink']) {
+  const a = document.getElementById(id);
+  fetch(a.getAttribute('href'), { method: 'HEAD' })
+    .then(r => { a.hidden = !r.ok; })
+    .catch(() => {});
+}
 
 // ?report=<url> picks a recording's report; otherwise report.json next to this page
 // (what foxglove_bridge.py serves, and what the static replay ships).

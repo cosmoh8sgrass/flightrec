@@ -109,6 +109,15 @@ jobs:
           FLIGHTREC_TEST_DIR="${OUT}" FLIGHTREC_EXPECT_ASAN=1 python3 -m unittest -v host.tests.test_mcap_and_analyzer
           python3 host/ai_postmortem.py "$LIVE_MCAP" --no-llm --strict \
             --json-out "${OUT}/report.json" --md-out "${OUT}/report.md"
+          # The static replay must load and must not carry the runner's paths.
+          ./scripts/build_replay_site.sh "$LIVE_MCAP" "${OUT}/site"
+          for f in index.html report.json recording.mcap foxglove_layout.json; do
+            [ -s "${OUT}/site/${f}" ] || { echo "replay site lacks ${f}"; exit 1; }
+          done
+          if grep -q -e "${PWD}" -e "${HOME}" "${OUT}/site/report.json" "${OUT}/site/report.md"; then
+            echo "replay site leaks a local path"; exit 1
+          fi
+          grep -q '"control_loop": {' "${OUT}/site/report.json"
 
       # Also reruns the daemon and qnx_mcap_info tests on this codec-less build, which
       # covers the "--compression lz4 without LZ4" refusal.

@@ -149,6 +149,10 @@ To run the full local Linux/CI verification suite in one command:
 | `secpol_verify` (unconfined diagnostic run) | **QNX OS 8.0 `x86_64` in QEMU/KVM** | Legitimate `/dev/flightrec` access allowed; denial checks report `WARN` as expected without boot-time `secpolpush` + `on -T ai_planner_t` |
 | Foxglove 4-panel layout (`host/foxglove_studio_layout.json`) | Lichtblick 1.31 (file + live WebSocket) | 3D, Plot, State Transitions, and RosOut panels render the QNX recording |
 | Mission Control dashboard (`http://127.0.0.1:8080`) | Chromium | Shows `SAFE_CONTAINED`, Mode Strip, AI Prompt Deck, and *Export Report (.md)* |
+| `make -C ports/mcap install` / `uninstall` (`./scripts/verify_qnx_phase4.sh`) | **QNX SDP 8.0**, `x86_64` **and** `aarch64le` | Installs into a clean `INSTALL_ROOT` with LZ4 + Zstd auto-detected; `mcap.pc` carries `-L${libdir} -llz4 -lzstd` (plus `-march=armv8-a+crc` on `aarch64le`); no staging path leaks into `mcapTargets.cmake`; `uninstall` removes every installed file. Also builds from a checkout path containing spaces |
+| Upstream `foxglove/mcap` Catch2 suite (`mcap_upstream_unit_tests`) on target | **QNX OS 8.0 `x86_64` in QEMU/KVM** | 26 of 27 non-Linux test cases pass (1,658 assertions). The 27th writes a sparse file past 2 GiB and fails in the QEMU guest (the file reads back as 0 bytes); the script reruns the suite without it |
+| Live ASan → `/dev/flightrec` (`on -ad ai_planner_asan --fault-mode sequence-asan`) | **QNX OS 8.0 `x86_64` in QEMU/KVM** | ASan aborts `ai_planner_asan` on a 21-byte write into a 20-byte object → `_PULSE_CODE_DISCONNECT` → 3 LZ4 snapshots sealed · 674/674 msgs, 0 ring drops · `qnx_mcap_info --verify-crc` 11 chunks, 0 errors · post-mortem `SAFE_CONTAINED`, lz4 10.05× |
+| `mcap_qnx_tests` + upstream suite natively on ARM64 (`./scripts/verify_qnx_aarch64_qemu.sh`) | **QNX OS 8.0 `aarch64le` in `qemu-system-aarch64`** (`virt-4.2`, Cortex-A57, emulated) | `HW CRC32: ARMv8 FEAT_CRC32 enabled`; 8/8 `mcap_qnx_tests` incl. LZ4 8.10× and Zstd 12.11× roundtrips; upstream suite 26 of 27 (same >2 GiB sparse-file case). Throughput under full-system emulation is not meaningful |
 
 ### Native QNX OS 8.0 Run Excerpt (`./scripts/verify_qnx_phase2.sh`, Dec 10, 2026)
 
@@ -201,6 +205,45 @@ WRITE of size 21 at 0x00000ae00b94 thread T0
 ```
 
 > **Note on QEMU benchmark numbers:** Uncompressed writes flush **6,332 KiB** to QEMU's emulated IDE disk (vs **667 KiB** with LZ4 and **446 KiB** with Zstd), so LZ4/Zstd cut virtual disk I/O by ~10–14× and finish faster than uncompressed writes on QEMU. The `0.85×` ratio on uncompressed MCAP reflects per-message MCAP framing headers, chunk indexes, and summary records relative to raw 277-byte payloads. Absolute QEMU throughput varies between runs (a second sweep the same day measured LZ4 1,959,015 msg/s at 8.11×, Zstd 1,038,711 msg/s at 12.11×, uncompressed 112,364 msg/s, and handler latency p50 9.28 µs / p99 635.17 µs), while compression ratios are deterministic.
+
+### Phase-4 Run Excerpt (`./scripts/verify_qnx_phase4.sh` and `./scripts/verify_qnx_aarch64_qemu.sh`, Dec 11, 2026)
+
+```text
+# Upstream foxglove/mcap Catch2 suite on QNX OS 8.0 x86_64
+unit_tests.cpp:2335: failed: reader.size() == (1LL << 31LL) + 1 for: 0 == 2147483649 (0x80000001)
+Failed 1 test case, failed 1 assertion.
+[WARN] Full upstream run failed (...); retrying excluding >2GiB test...
+Passed all 26 test cases with 1658 assertions.
+
+# Live: ASan kills ai_planner_asan -> kernel disconnect -> /dev/flightrec seals the black box
+[ai_planner] Sequence phase 3: triggering intentional heap-buffer-overflow (ASan)!
+==1179673==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x00000ad00b04 ...
+WRITE of size 21 at 0x00000ad00b04 thread T0
+0x00000ad00b04 is located 0 bytes to the right of 20-byte region [0x00000ad00af0,0x00000ad00b04)
+[flightrec] CRASH DETECTED: Unexpected kernel disconnect from 'ai_planner' (pid=1179673) without graceful unregister (crash/kill -9)
+[flightrec] Sealed crash-safe MCAP snapshot (471 records, 60810 bytes): /tmp/qnx_recordings_asan/incident_001_fault_veh_ctrl.mcap
+[flightrec] Sealed crash-safe MCAP snapshot (609 records, 80673 bytes): /tmp/qnx_recordings_asan/incident_002_crash_ai_planner.mcap
+[flightrec] Sealed crash-safe MCAP snapshot (636 records, 82906 bytes): /tmp/qnx_recordings_asan/incident_003_fault_veh_ctrl.mcap
+Messages ingested : 674
+Messages written  : 674
+Ring drops        : 0
+IPC latency (us)  : p50=7.67 | p99=194.54 | max=491.14
+CRC32 Verification: 11 chunks CRC-verified, 674 messages decoded, 0 errors -> PASS
+
+# Native QNX OS 8.0 aarch64le in qemu-system-aarch64
+QNX noname 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le
+Arch        : aarch64le
+HW CRC32    : ARMv8 FEAT_CRC32 enabled (-march=armv8-a+crc)
+LZ4         : enabled
+Zstd        : enabled
+[PASS] CRC32 IEEE & SIMD/HW Equivalence
+[PASS] Roundtrip (LZ4 Compressed Chunks)
+[PASS] Roundtrip (Zstd Compressed Chunks)
+Summary: 8 passed, 0 failed.
+Passed all 26 test cases with 1658 assertions.
+```
+
+The aarch64le image needs two SDP packages beyond the x86_64 setup: `com.qnx.qnx800.target.qemuvirt` (`startup-qemu-virt`) and `com.qnx.qnx800.target.driver.virtio.devb` (`devb-virtio`); without the second, `mkqnximage` still succeeds but the guest cannot mount its disk.
 
 ---
 

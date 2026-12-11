@@ -40,6 +40,8 @@ make -C ports/mcap install USE_INSTALL_ROOT=true INSTALL_ROOT_nto=/tmp/qnx-mcap-
 make -C ports/mcap install JLEVEL=$(nproc)
 ```
 
+> **Note:** QNX's `qmacros.mk` derives `PROJECT_ROOT` with `$(dir)`, which breaks on paths containing spaces (common on WSL2, e.g. `/mnt/c/Users/First Last/...`). `common.mk` re-resolves `PROJECT_ROOT` with the shell and quotes every path it passes to CMake, so the recipe also builds from such a checkout.
+
 ### 3. Build with Full LZ4 + Zstd Compression Enabled
 If `liblz4` and `libzstd` are already installed in `$QNX_TARGET/$CPUVARDIR/usr/local` (or `$INSTALL_ROOT/$CPUVARDIR/usr/local`), `make -C ports/mcap install` auto-detects and enables both. To cross-compile static `liblz4` 1.10.0 + `libzstd` 1.5.6 + `qnx-mcap` + `/dev/flightrec` in one step:
 ```bash

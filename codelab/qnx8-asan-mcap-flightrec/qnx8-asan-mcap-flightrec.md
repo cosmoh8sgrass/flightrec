@@ -242,6 +242,8 @@ ssh -p 2222 root@127.0.0.1 /tmp/mcap_qnx_tests
 
 You should see all 8 checks pass, including LZ4 (~8.1×) and Zstd (~12.1×) compression ratios.
 
+The install recipe also builds upstream's own Catch2 suite as `mcap_upstream_unit_tests`. On QNX OS 8.0 in QEMU, 26 of its 27 non-Linux test cases pass (1,658 assertions); the remaining case writes a sparse file past 2 GiB, which the QEMU guest's small disk does not hold, so skip it with `mcap_upstream_unit_tests "~*2GiB*"`.
+
 ---
 
 ## Step 4: Connect ASan to `/dev/flightrec` (`_PULSE_CODE_DISCONNECT`)
@@ -328,6 +330,25 @@ LIVE_MCAP=$(ls -t /tmp/qnx_recordings/flightrec_live_*.mcap | head -n 1)
 '
 ```
 
+Output from QNX OS 8.0 `x86_64` in QEMU (Dec 11 2026, via `scripts/verify_qnx_phase4.sh`, which runs the same sequence with `--out-dir /tmp/qnx_recordings_asan`), trimmed. ASan stops the planner at its 21-byte write into a 20-byte object; because the process dies without unregistering, the kernel's disconnect pulse makes `/dev/flightrec` seal the black box:
+
+```text
+[ai_planner] Sequence phase 3: triggering intentional heap-buffer-overflow (ASan)!
+==1179673==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x00000ad00b04 ...
+WRITE of size 21 at 0x00000ad00b04 thread T0
+0x00000ad00b04 is located 0 bytes to the right of 20-byte region [0x00000ad00af0,0x00000ad00b04)
+[flightrec] CRASH DETECTED: Unexpected kernel disconnect from 'ai_planner' (pid=1179673) without graceful unregister (crash/kill -9)
+[flightrec] Sealed crash-safe MCAP snapshot (609 records, 80673 bytes): /tmp/qnx_recordings_asan/incident_002_crash_ai_planner.mcap
+=== Typed devctl() stats ===
+Messages ingested : 674
+Messages written  : 674
+Ring drops        : 0
+IPC latency (us)  : p50=7.67 | p99=194.54 | max=491.14
+Crashed clients   : 1
+Snapshots sealed  : 3
+CRC32 Verification: 11 chunks CRC-verified, 674 messages decoded, 0 errors -> PASS
+```
+
 *(Prefer a 1-command automated run using the standard `SIGSEGV` planner? Run `FLIGHTREC_COMPRESSION=lz4 ./scripts/deploy_and_demo_qnx.sh`, which runs the full sequence, prints `cat /dev/flightrec` and `flightrec_ctl status` before stopping the daemon, verifies chunk CRCs on QNX, and pulls all `.mcap` files into `recordings/qnx8-run/`.)*
 
 ---
@@ -377,6 +398,6 @@ You have built and verified an end-to-end QNX OS 8.0 debugging and black-box rec
 ### Next Steps
 
 - Compile the reference least-privilege policy (`secpolcompile -o secpol.bin flightrec/qnx/flightrec.secpol`) and inspect `flightrec/qnx/secpol_verify.cpp` to explore QNX boot-time process confinement.
-- Cross-compile `ports/mcap` for `aarch64le` (`./scripts/build_qnx_compression.sh aarch64le`) with hardware ARMv8 CRC32 (`-march=armv8-a+crc`) and test it on QNX 8.0 ARM64 QEMU (`mkqnximage --type=qemu --arch=aarch64le`).
+- Cross-compile `ports/mcap` for `aarch64le` (`./scripts/build_qnx_compression.sh aarch64le`) with hardware ARMv8 CRC32 (`-march=armv8-a+crc`) and test it on QNX 8.0 ARM64 QEMU with `./scripts/verify_qnx_aarch64_qemu.sh` (needs `qemu-system-arm` and the SDP packages `com.qnx.qnx800.target.qemuvirt` and `com.qnx.qnx800.target.driver.virtio.devb`). On the emulated Cortex-A57 it reports `HW CRC32: ARMv8 FEAT_CRC32 enabled` and passes all 8 `mcap_qnx_tests`.
 
-> **Verification note:** `buggy_sensor_asan` under `on -ad`, `librcheck`, UBSan trap, LZ4+Zstd `build_qnx_compression.sh` + `mcap_qnx_tests` (8/8), `/dev/flightrec` LZ4 recording, `qnx_mcap_info --verify-crc`, Lichtblick 1.31 3D layout, and Mission Control dashboard were verified on QNX OS 8.0 `x86_64` in QEMU/KVM with SDP 8.0 (`com.qnx.qnx800.target.tools.cpp` 12.2.0.01008). The unified `ai_planner_asan --fault-mode sequence-asan` flow is verified in Linux CI and scripted for QNX target verification in `scripts/verify_qnx_phase4.sh`.
+> **Verification note:** `buggy_sensor_asan` under `on -ad`, `librcheck`, UBSan trap, LZ4+Zstd `build_qnx_compression.sh` + `mcap_qnx_tests` (8/8), `/dev/flightrec` LZ4 recording, `qnx_mcap_info --verify-crc`, Lichtblick 1.31 3D layout, and Mission Control dashboard were verified on QNX OS 8.0 `x86_64` in QEMU/KVM with SDP 8.0 (`com.qnx.qnx800.target.tools.cpp` 12.2.0.01008). On Dec 11 2026, `scripts/verify_qnx_phase4.sh` also verified on that target the `make -C ports/mcap install`/`uninstall` recipe for `x86_64` and `aarch64le`, upstream's Catch2 suite (26 of 27 non-Linux cases; the >2 GiB sparse-file case does not fit the QEMU guest), and the live `ai_planner_asan --fault-mode sequence-asan` → `/dev/flightrec` flow in Step 4. `scripts/verify_qnx_aarch64_qemu.sh` ran `mcap_qnx_tests` (8/8, hardware CRC32) and the upstream suite natively on QNX OS 8.0 `aarch64le` in `qemu-system-aarch64`.

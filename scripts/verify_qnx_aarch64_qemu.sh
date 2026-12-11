@@ -10,6 +10,9 @@ set -euo pipefail
 #   source ~/qnx800/qnxsdp-env.sh
 #   sudo apt install -y qemu-system-arm
 #   ./scripts/build_qnx_compression.sh aarch64le
+#   SDP packages com.qnx.qnx800.target.qemuvirt (startup-qemu-virt) and
+#   com.qnx.qnx800.target.driver.virtio.devb (devb-virtio) from the QNX Software Center.
+#   Without devb-virtio, mkqnximage still succeeds but the guest cannot mount its disk.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -33,6 +36,14 @@ if [ ! -x "${BUILD_DIR}/mcap_qnx_tests" ]; then
 fi
 
 [ -f "${HOME}/.ssh/id_ed25519.pub" ] || ssh-keygen -q -t ed25519 -N "" -f "${HOME}/.ssh/id_ed25519"
+
+for need in "boot/sys/startup-qemu-virt:com.qnx.qnx800.target.qemuvirt" \
+            "sbin/devb-virtio:com.qnx.qnx800.target.driver.virtio.devb"; do
+  if [ ! -e "${QNX_TARGET}/aarch64le/${need%%:*}" ]; then
+    echo "ERROR: \$QNX_TARGET/aarch64le/${need%%:*} not found. Install the SDP package ${need#*:} (QNX Software Center)."
+    exit 1
+  fi
+done
 
 if [ ! -f "${ARM_QEMU_DIR}/output/ifs.bin" ] || [ ! -f "${ARM_QEMU_DIR}/output/disk-qemu.vmdk" ]; then
   echo "=== Building QNX 8.0 aarch64le QEMU image in ${ARM_QEMU_DIR} ==="

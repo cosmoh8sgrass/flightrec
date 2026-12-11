@@ -4,7 +4,7 @@
 - **Category:** Open-Source Contribution & Ports
 - **Bonus Track:** Best Codelab or Tutorial
 - **Codelab URL:** `https://github.com/cosmoh8sgrass/qnx/blob/main/codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md`
-- **Target Platform:** QNX Software Development Platform (SDP) **8.0** (`x86_64` verified in QEMU/KVM; `aarch64le` cross-compiled with ARMv8 CRC32)
+- **Target Platform:** QNX Software Development Platform (SDP) **8.0** (`x86_64` verified in QEMU/KVM; `aarch64le` verified natively in `qemu-system-aarch64` with ARMv8 hardware CRC32)
 - **Toolchain:** QNX `q++` (`gcc_ntox86_64`, `gcc_ntoaarch64le`, C++17 / `libc++`), CMake 3.16+, QNX recursive Make (`qconfig.mk` / `qtargets.mk`)
 - **Upstream Reference:** `https://github.com/foxglove/mcap` (pinned commit `9207fbdd4630e3c0681c52ab8a223187a9084ce5`, new repository — not a fork)
 
@@ -20,7 +20,7 @@ Physical AI systems — autonomous vehicles, humanoid robots, and industrial man
    - Official `qnx-ports/build-files` structure (`Makefile`, `common.mk`, `qnx.nto.toolchain.cmake`, `nto-x86_64-o`, `nto-aarch64-le`), exporting relocatable `mcap::mcap` CMake targets (`mcapConfig.cmake`, v2.2.0) and `mcap.pc` pkg-config metadata.
    - Upstream `foxglove/mcap@9207fbdd` compiles cleanly on QNX SDP 8.0 with **zero invasive source patches**. For `aarch64le` (where SDP 8.0's `<aarch64/syspage.h>` does not expose a runtime `CRC32` flag), the port enables opt-out `-march=armv8-a+crc` (`MCAP_ARM64_CRC32=ON`), activating upstream's compile-time `__ARM_FEATURE_CRC32` hardware CRC32 path.
    - Full **LZ4 (`liblz4` 1.10.0)** and **Zstd (`libzstd` 1.5.6)** chunk compression cross-compiled for both `x86_64` and `aarch64le`, with clean fallback to uncompressed chunks when absent.
-   - On-target CLI **`qnx_mcap_info --verify-crc`** (decompresses every chunk and checks real IEEE CRC32), **`mcap_qnx_tests`** (8/8 validation & compression ratio benchmarks), and optional upstream `foxglove/mcap` Catch2 **`unit_tests.cpp`** (28 test cases / 1,668 assertions on Linux CI; up to 27 non-Linux cases on QNX).
+   - On-target CLI **`qnx_mcap_info --verify-crc`** (decompresses every chunk and checks real IEEE CRC32), **`mcap_qnx_tests`** (8/8 validation & compression ratio benchmarks), and optional upstream `foxglove/mcap` Catch2 **`unit_tests.cpp`** (28 test cases / 1,668 assertions on Linux CI; on QNX OS 8.0, 26 of the 27 non-Linux cases pass with 1,658 assertions on both `x86_64` and `aarch64le`, the 27th needing a >2 GiB sparse file the QEMU guest disk cannot hold).
 2. **QNX-Native `/dev/flightrec` Black-Box Resource Manager (`flightrec/`):**
    - Native QNX 8.0 resource manager (`flightrec/daemon/resmgr_qnx.cpp`) using `dispatch_create_channel`, `resmgr_attach("/dev/flightrec")`, custom `IOFUNC_OCB_T` (`ocb_calloc`/`ocb_free`), 8 typed `devctl()` commands (`__DIOT`/`__DIOF`/`__DIOTF`/`__DION`), `resmgr_msgread()`, and scatter-gather `SETIOV` replies.
    - **Kernel-guaranteed crash detection:** When `ai_planner` (or ASan-instrumented `ai_planner_asan`) terminates abruptly without `DCMD_FLIGHTREC_UNREGISTER_CLIENT`, the Neutrino microkernel delivers `_PULSE_CODE_DISCONNECT` → `io_funcs.close_ocb` emits a `FAULT_KERNEL_DISCONNECT` marker and queues an `fsync()`-durable pre+post-trigger `.mcap` snapshot on the lower-priority writer thread.
@@ -78,11 +78,41 @@ buggy_sensor.cpp:23:35: runtime error: signed integer overflow: 2147483637 + 50 
 - `host/ai_postmortem.py` on the QNX recording: **`VERDICT: SAFE_CONTAINED`**, LZ4 **10.15×**, safe stop **2.146 s** after fallback, **0 CRC errors**, valid MCAP footer.
 - `host/foxglove_studio_layout.json` verified in **Lichtblick 1.31** (3D scene following `base_link`, Plot, State Transitions, and RosOut panels) from both `.mcap` file and live `ws://127.0.0.1:8765`.
 
+## Verified Phase-4 Output (`./scripts/verify_qnx_phase4.sh`, `./scripts/verify_qnx_aarch64_qemu.sh`, Dec 11 2026)
+
+```text
+# make -C ports/mcap install, x86_64 + aarch64le, LZ4 + Zstd auto-detected (aarch64le mcap.pc):
+Cflags: -I${includedir} -D_QNX_SOURCE -march=armv8-a+crc
+Libs: -L${libdir} -llz4 -lzstd
+[OK] Official qnx-ports recipe installed cleanly for x86_64 + aarch64le with auto-detected LZ4+Zstd and relocatable exports!
+[OK] make -C ports/mcap uninstall cleaned all installed binaries & package files.
+
+# Live on QNX OS 8.0 x86_64: ASan kills ai_planner_asan -> _PULSE_CODE_DISCONNECT -> /dev/flightrec
+==1179673==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x00000ad00b04 ...
+WRITE of size 21 at 0x00000ad00b04 thread T0
+[flightrec] CRASH DETECTED: Unexpected kernel disconnect from 'ai_planner' (pid=1179673) without graceful unregister (crash/kill -9)
+[flightrec] Sealed crash-safe MCAP snapshot (609 records, 80673 bytes): /tmp/qnx_recordings_asan/incident_002_crash_ai_planner.mcap
+Messages written  : 674
+Ring drops        : 0
+IPC latency (us)  : p50=7.67 | p99=194.54 | max=491.14
+CRC32 Verification: 11 chunks CRC-verified, 674 messages decoded, 0 errors -> PASS
+$ python3 host/ai_postmortem.py recordings/qnx8-asan-run/flightrec_live_*.mcap --no-llm
+Verdict: SAFE_CONTAINED · Codecs=lz4 (10.05x) · CRC Errors=0
+
+# Native on QNX OS 8.0 aarch64le (qemu-system-aarch64, virt-4.2, Cortex-A57)
+QNX noname 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le
+HW CRC32    : ARMv8 FEAT_CRC32 enabled (-march=armv8-a+crc)
+Summary: 8 passed, 0 failed.
+Passed all 26 test cases with 1658 assertions.
+```
+
 ## Challenges We Ran Into
 1. **QNX 8.0 AddressSanitizer quirks that differ from Linux:** Compiling with `q++ -fsanitize=address,undefined` failed to link (`undefined reference to '__asan_init'`) until we passed `-lasan -lubsan` explicitly, and executing the binary failed until launched under `on -ad` because QNX's ASan runtime refuses to start with ASLR enabled. We documented both findings (plus `ntox86_64-addr2line` symbolization and no-runtime `librcheck`/UBSan-trap fallbacks) directly in our Codelab.
 2. **QNX Resource Manager header ordering & strict C++17 `q++` rules:** Including `<sys/dispatch.h>` before `<sys/iofunc.h>` caused `RESMGR_OCB_T` to default to `void`, `__DIOT*` macros expanded to signed negative values in C++ `switch` cases requiring `(uint32_t)` casts, and `SETIOV` required non-const pointers.
 3. **CMake relocatable exports & SDP 8.0 AArch64 headers:** Staging `liblz4.a`/`libzstd.a` tripped `install(EXPORT)` until wrapped with `$<BUILD_INTERFACE:...>`, and inspecting `$QNX_TARGET/usr/include/aarch64/syspage.h` showed SDP 8.0 has no `AARCH64_CPU_FLAG_CRC32` macro — so we switched to an honest opt-out `-march=armv8-a+crc` flag that activates upstream's `__ARM_FEATURE_CRC32` path cleanly.
 4. **Real CRC32 verification vs MCAP reader defaults:** Upstream `McapReader::readMessages()` does not automatically validate chunk CRCs, so we implemented genuine chunk decompression (`LZ4Reader`/`ZStdReader`) and `crc32Update`/`crc32Final` verification inside `qnx_mcap_info --verify-crc` and verified it catches a 1-byte bit flip with exit code `1`.
+5. **QNX recursive Make and Windows-style paths:** On WSL2 our checkout lived under a path with a space, and QNX's `qmacros.mk` derives `PROJECT_ROOT` with `$(dir)`, which splits on spaces, so `make -C ports/mcap install` handed CMake a broken source path. `common.mk` now re-resolves `PROJECT_ROOT` with the shell and quotes every path it passes to CMake.
+6. **Booting QNX 8.0 on emulated ARM64:** `mkqnximage --arch=aarch64le` needs two extra SDP packages (`target.qemuvirt` for `startup-qemu-virt`, `target.driver.virtio.devb` for `devb-virtio`); without the second the image still builds but the guest cannot mount its disk. The ARM64 verify script now checks for both up front.
 
 ## Accomplishments We're Proud Of
 - Delivered a complete, clean `qnx-ports/build-files`-compatible `foxglove/mcap` port with LZ4 & Zstd compression for both `x86_64` and `aarch64le`, verified natively on QNX OS 8.0.

@@ -5,11 +5,16 @@ include $(QCONFIG)
 
 include $(MKFILES_ROOT)/qmacros.mk
 
+# qmacros.mk derives PROJECT_ROOT with $(dir), which splits paths that contain spaces
+# (e.g. /mnt/c/Users/First Last/... on WSL2). This file always sits one level above the
+# nto-* variant directory that make runs in, so resolve the path with the shell instead.
+PROJECT_ROOT := $(shell cd "$(CURDIR)/.." && pwd)
+
 NAME = mcap
 
 # Support both qnx-ports/build-files layout ($(PRODUCT_ROOT)/../../$(NAME))
 # and this repository's standalone layout ($(PROJECT_ROOT)/../../third_party/$(NAME)).
-QNX_PROJECT_ROOT ?= $(if $(wildcard $(PROJECT_ROOT)/../../third_party/$(NAME)/cpp/mcap/include/mcap/writer.hpp),$(PROJECT_ROOT)/../../third_party/$(NAME),$(PRODUCT_ROOT)/../../$(NAME))
+QNX_PROJECT_ROOT ?= $(if $(shell test -f "$(PROJECT_ROOT)/../../third_party/$(NAME)/cpp/mcap/include/mcap/writer.hpp" && echo yes),$(PROJECT_ROOT)/../../third_party/$(NAME),$(PRODUCT_ROOT)/../../$(NAME))
 
 INSTALL_ROOT ?= $(INSTALL_ROOT_$(OS))
 PREFIX ?= usr/local
@@ -38,20 +43,20 @@ CXXFLAGS += $(FLAGS) \
 
 LDFLAGS += -Wl,--build-id=md5
 
-CMAKE_ARGS = -DCMAKE_TOOLCHAIN_FILE=$(PROJECT_ROOT)/qnx.nto.toolchain.cmake \
+CMAKE_ARGS = -DCMAKE_TOOLCHAIN_FILE="$(PROJECT_ROOT)/qnx.nto.toolchain.cmake" \
              -DCMAKE_SYSTEM_PROCESSOR=$(CPU) \
              -DCMAKE_CXX_FLAGS="$(CXXFLAGS)" \
              -DCMAKE_EXE_LINKER_FLAGS="$(LDFLAGS)" \
              -DCMAKE_CXX_COMPILER_TARGET=gcc_nto$(CPUVARDIR) \
              -DCMAKE_C_COMPILER_TARGET=gcc_nto$(CPUVARDIR) \
-             -DCMAKE_INSTALL_PREFIX=$(INSTALL_ROOT) \
+             -DCMAKE_INSTALL_PREFIX="$(INSTALL_ROOT)" \
              -DCMAKE_INSTALL_LIBDIR=$(CPUVARDIR)/$(PREFIX)/lib \
              -DCMAKE_INSTALL_BINDIR=$(CPUVARDIR)/$(PREFIX)/bin \
              -DCMAKE_INSTALL_INCLUDEDIR=$(CPUVARDIR)/$(PREFIX)/include \
              -DCMAKE_MODULE_PATH="$(CMAKE_MODULE_PATH)" \
              -DCMAKE_FIND_ROOT_PATH="$(CMAKE_FIND_ROOT_PATH)" \
              -DCMAKE_BUILD_TYPE=$(CMAKE_BUILD_TYPE) \
-             -DMCAP_UPSTREAM_DIR=$(QNX_PROJECT_ROOT) \
+             -DMCAP_UPSTREAM_DIR="$(QNX_PROJECT_ROOT)" \
              -DMCAP_ENABLE_LZ4=$(MCAP_ENABLE_LZ4) \
              -DMCAP_ENABLE_ZSTD=$(MCAP_ENABLE_ZSTD) \
              -DMCAP_ARM64_CRC32=$(MCAP_ARM64_CRC32) \
@@ -63,7 +68,7 @@ MAKE_ARGS ?= -j $(firstword $(JLEVEL) 1)
 ifndef NO_TARGET_OVERRIDE
 $(NAME)_all:
 	@mkdir -p build
-	@cd build && cmake $(CMAKE_ARGS) $(PROJECT_ROOT)
+	@cd build && cmake $(CMAKE_ARGS) "$(PROJECT_ROOT)"
 	@cd build && make VERBOSE=1 all $(MAKE_ARGS)
 
 install: $(NAME)_all
@@ -75,10 +80,10 @@ clean iclean spotless:
 	rm -rf build
 
 uninstall:
-	rm -rf $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/include/mcap
-	rm -rf $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/lib/cmake/mcap
-	rm -rf $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/lib/pkgconfig/mcap.pc
-	rm -rf $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/bin/mcap_qnx_tests
-	rm -rf $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/bin/qnx_mcap_info
-	rm -rf $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/bin/mcap_upstream_unit_tests
+	rm -rf "$(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/include/mcap"
+	rm -rf "$(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/lib/cmake/mcap"
+	rm -rf "$(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/lib/pkgconfig/mcap.pc"
+	rm -rf "$(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/bin/mcap_qnx_tests"
+	rm -rf "$(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/bin/qnx_mcap_info"
+	rm -rf "$(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/bin/mcap_upstream_unit_tests"
 endif

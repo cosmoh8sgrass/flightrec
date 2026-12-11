@@ -349,6 +349,10 @@ grep "ASan report forwarded" /tmp/qnx_recordings/ai_asan.log
 
 LIVE_MCAP=$(ls -t /tmp/qnx_recordings/flightrec_live_*.mcap | head -n 1)
 /tmp/qnx_mcap/qnx_mcap_info --verify-crc "$LIVE_MCAP"
+
+# Read the ASan report back out of the sealed crash snapshot, still on the target:
+CRASH_MCAP=$(ls /tmp/qnx_recordings/incident_*_crash_ai_planner.mcap | head -n 1)
+/tmp/qnx_mcap/qnx_mcap_info --topic /flightrec/logs "$CRASH_MCAP" | grep -A 4 "FATAL ai_planner"
 '
 ```
 
@@ -370,6 +374,8 @@ Crashed clients   : 1
 Snapshots sealed  : 3
 CRC32 Verification: 11 chunks CRC-verified, 674 messages decoded, 0 errors -> PASS
 ```
+
+The last command uses the port's own reader to print `/flightrec/logs` from the sealed file: a `FATAL ai_planner` entry followed by the same `ERROR: AddressSanitizer: heap-buffer-overflow` lines. On a robot with no host attached, that is enough to see why the planner died.
 
 *(Prefer a 1-command automated run using the standard `SIGSEGV` planner? Run `FLIGHTREC_COMPRESSION=lz4 ./scripts/deploy_and_demo_qnx.sh`, which runs the full sequence, prints `cat /dev/flightrec` and `flightrec_ctl status` before stopping the daemon, verifies chunk CRCs on QNX, and pulls all `.mcap` files into `recordings/qnx8-run/`.)*
 

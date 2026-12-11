@@ -172,6 +172,12 @@ grep -q "CRASH DETECTED: Unexpected kernel disconnect" /tmp/qnx_recordings_asan/
 
 LIVE_MCAP=$(ls -t /tmp/qnx_recordings_asan/flightrec_live_*.mcap | head -n 1)
 /tmp/qnx_mcap/qnx_mcap_info --verify-crc "$LIVE_MCAP"
+
+echo "=== ASan report read back from the sealed crash snapshot, on target ==="
+CRASH_MCAP=$(ls /tmp/qnx_recordings_asan/incident_*_crash_ai_planner.mcap | head -n 1)
+/tmp/qnx_mcap/qnx_mcap_info --topic /flightrec/logs "$CRASH_MCAP" > /tmp/qnx_recordings_asan/logs_dump.txt
+grep -A 6 "FATAL ai_planner" /tmp/qnx_recordings_asan/logs_dump.txt
+grep -q "ERROR: AddressSanitizer: heap-buffer-overflow" /tmp/qnx_recordings_asan/logs_dump.txt
 '
 
 LOCAL_ASAN_OUT="${REPO_ROOT}/recordings/qnx8-asan-run"

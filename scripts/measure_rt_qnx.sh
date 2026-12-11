@@ -34,9 +34,12 @@ ssh "${SSH_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}" "mkdir -p /tmp/qnx_mcap"
 scp "${SCP_OPTS[@]}" \
   "${BUILD_DIR}/flightrec_daemon" "${BUILD_DIR}/flightrec_ctl" "${BUILD_DIR}/veh_ctrl" \
   "${BUILD_DIR}/ai_planner" "${BUILD_DIR}/cpu_load" "${SCRIPT_DIR}/measure_rt.sh" \
-  "${QNX_USER}@${QNX_HOST_IP}:/tmp/qnx_mcap/"
+  "${SCRIPT_DIR}/check_reconnect.sh" "${QNX_USER}@${QNX_HOST_IP}:/tmp/qnx_mcap/"
+# The recorder-restart check comes first: it is quick and fails loudly.
 ssh "${SSH_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}" \
-  "uname -a; sh /tmp/qnx_mcap/measure_rt.sh --bin /tmp/qnx_mcap --out /tmp/qnx_rt --seconds ${RUN_SECONDS}"
+  "uname -a; sh /tmp/qnx_mcap/check_reconnect.sh --bin /tmp/qnx_mcap --out /tmp/qnx_rc"
+ssh "${SSH_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}" \
+  "sh /tmp/qnx_mcap/measure_rt.sh --bin /tmp/qnx_mcap --out /tmp/qnx_rt --seconds ${RUN_SECONDS}"
 for s in baseline flood load flood+load; do
   mkdir -p "${LOCAL_OUT}/${s}"
   scp "${SCP_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}:/tmp/qnx_rt/${s}/*.log" "${QNX_USER}@${QNX_HOST_IP}:/tmp/qnx_rt/${s}/status.txt" \

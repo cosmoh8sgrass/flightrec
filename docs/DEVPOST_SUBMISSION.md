@@ -61,6 +61,9 @@ Robots and cars now put an AI model next to a safety controller. The AI proposes
 - **The crash report survives the crash.** The ASan build of the AI planner registers `__asan_set_error_report_callback()`. Before ASan aborts, the callback sends the full report into `/dev/flightrec` as a `FATAL` log and a `SANITIZER` fault marker. These are synchronous `MsgSend()` calls, so the report is in the ring before the kernel's disconnect pulse arrives.
 - A 100 ms timer pulse catches clients that stall, and `ClockCycles()` measures the handler's own cost (p50 7.67 µs, p99 194.54 µs on QNX in QEMU/KVM).
 - **It checks its own priority claim.** For each client, the recorder logs the priority it actually ran at (`sched_curpriority`) next to the sender's priority (`ctp->info.priority`). The QNX verify run fails unless they match for every client, with the controller at 24.
+- **A runaway AI can't erase the evidence.** The ring and pre-trigger history are shared, and a planner logging in a tight loop used to fill them in milliseconds: a snapshot sealed mid-flood held no controller records at all. Clients registered as untrusted AI now get a rate limit (200 msg/s by default); extra writes fail with `EAGAIN`, are counted, and are logged in the recording.
+- **A dead recorder doesn't go unnoticed.** If `/dev/flightrec` dies, the controller keeps driving, reconnects within a second of the recorder's restart, and stamps the number of unrecorded ticks into its telemetry. The post-mortem then flags the recording as incomplete. While the live feed is down, the bridge sends Foxglove a status error and Mission Control shows a "Black box offline" banner.
+- **It can't fill the disk.** `--max-snapshots` and `--max-snapshot-mb` delete the oldest incident files, but never the newest crash snapshot.
 
 **3. Runs a full robot scenario on QNX.**
 - `veh_ctrl` is a `SCHED_FIFO` 20 Hz safety controller. It holds the vehicle still until the planner's first command, clamps unsafe commands to a 14 m/s envelope, and brakes to a stop if the planner misses its 350 ms deadline.
@@ -81,7 +84,7 @@ Robots and cars now put an AI model next to a safety controller. The AI proposes
 - **C++17 with `q++`** (`gcc_ntox86_64`, `gcc_ntoaarch64le`) for the recorder, the simulators and the port's tools, built by CMake and by QNX recursive make. The recorder has a QNX resource-manager backend and a UNIX-socket backend with the same client API, so CI runs the whole crash demo on Linux on every push and the QNX scripts run it on the target.
 - **QNX SDP 8.0 in QEMU** for both architectures. `scripts/verify_qnx_phase4.sh` builds everything, copies it to the guest, runs the ASan crash, pulls the recordings back and checks every claim in this write-up. `scripts/verify_qnx_aarch64_qemu.sh` does the same on ARM64.
 - **Python's standard library only** for the bridge, the MCAP reader and the post-mortem. Compressed recordings use the `lz4`/`zstandard` packages, or the `lz4`/`zstd` command-line tools when those are missing.
-- **Tests that fail when the feature breaks**: 15 recorder tests (failed seals, write errors, restarts, the controller's hold and timing, QNX frame symbolization), 19 post-mortem tests, upstream's suite, and a CI job that builds the replay site and checks it leaks no local paths.
+- **Tests that fail when the feature breaks**: 20 recorder tests (failed seals, write errors, restarts, a killed recorder, a planner flood, snapshot limits, the controller's hold and timing, QNX frame symbolization), 21 post-mortem and bridge tests, upstream's suite, and a CI job that builds the replay site and checks it leaks no local paths.
 
 ## QNX technologies we used
 
@@ -101,8 +104,8 @@ Robots and cars now put an AI model next to a safety controller. The AI proposes
 
 - **QNX's own markets.** QNX runs in more than 275 million vehicles ([QNX, Dec 2025](https://www.automotiveworld.com/news/qnx-software-now-embedded-in-275-million-vehicles/)). QNX's functional-safety platform for robots exists to run safety systems and AI workloads on one machine ([QNX with Intel and NexCOBOT](https://builders.intel.com/docs/networkbuilders/qnx-launches-functional-safety-platform-to-consolidate-safety-systems-and-ai-workloads-1744112782.pdf)). That is the setup this demo models.
 - **Regulation asks for automatic logs.** The EU AI Act requires high-risk AI systems to "technically allow for the automatic recording of events (logs) over the lifetime of the system" ([Article 12](https://ai-act-service-desk.ec.europa.eu/en/ai-act/article-12)), and AI that acts as a safety component of machinery can fall in that class ([Annex I](https://ai-act-service-desk.ec.europa.eu/en/ai-act/annex-1)). For cars, UN Regulation No. 157 requires automated lane keeping systems to store events such as minimum risk manoeuvres ([R157 in the EU Official Journal](https://eur-lex.europa.eu/eli/reg/2021/389/oj/eng)).
-- **The format teams already use.** MCAP is the default ROS 2 bag format ([rosbag2](https://github.com/ros2/rosbag2/blob/rolling/README.md)), so the recordings need no converter.
-- **Why it has to be QNX.** On a general-purpose OS a logger runs at its own priority, so a safety loop's logging call can wait behind whatever the logger is busy with. Here the controller's messages run at the controller's priority, disk I/O never runs on its time, and crash detection comes from the kernel. The recording itself carries the proof: the controller's jitter and logging cost for every tick, including the ticks while the crash snapshot was sealed.
+- **The format teams already use.** MCAP is the default ROS 2 bag format ([rosbag2](https://github.com/ros2/rosbag2/blob/rolling/README.md)), and Foxglove and Lichtblick open our recordings with no converter. Our channels carry JSON with JSON Schema, so `ros2 bag play` would need ROS message types first (see *What's next*).
+- **Why it has to be QNX.** On a general-purpose OS a logger runs at its own priority, so a safety loop's logging call can wait behind whatever the logger is busy with. We measured it on Linux with the same binaries (`scripts/measure_rt.sh`, `docs/RT_MEASUREMENT.md`): with a medium-priority CPU hog, the `SCHED_FIFO` 24 controller blocked for 4.6 s in one logging call and missed 128 of its 200 periods. ⟨QNX row: same scenario, ticks and missed periods⟩ Here the controller's messages run at the controller's priority, disk I/O never runs on its time, and crash detection comes from the kernel. The recording itself carries the proof: the controller's jitter and logging cost for every tick, including the ticks while the crash snapshot was sealed.
 
 ## Challenges we ran into
 
@@ -133,7 +136,7 @@ Robots and cars now put an AI model next to a safety controller. The AI proposes
 
 - **Get the port and codelab upstream** through the two open pull requests.
 - **A receive-thread pool for `/dev/flightrec`.** QNX recommends keeping a receive-blocked thread available so server boost can work. Today the recorder has one receive thread, and registration can briefly wait on the writer at startup.
-- **ROS 2 on QNX:** record `rosbag2` topics straight into `/dev/flightrec`.
+- **ROS 2 on QNX:** record `rosbag2` topics straight into `/dev/flightrec`, with ROS message encodings so `ros2 bag play` can replay them too.
 - **Real hardware:** run the same scenario on a QNX 8.0 board and compare the jitter with QEMU.
 - **Enforce the `secpol` policy at boot** instead of shipping it as a reference.
 

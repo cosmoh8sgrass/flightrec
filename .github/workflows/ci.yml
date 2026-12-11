@@ -69,6 +69,10 @@ jobs:
       - name: Drive flightrec_daemon, flightrec_ctl, simulators & qnx_mcap_info (LZ4 + Zstd build)
         run: FLIGHTREC_BUILD_DIR=build-ci python3 -m unittest -v flightrec/tests/test_posix_daemon.py flightrec/tests/test_qnx_mcap_info.py
 
+      # The same script runs on the QNX target (measure_rt_qnx.sh); keep it working here too.
+      - name: Kill the recorder under veh_ctrl, restart it, recover its unclosed file (scripts/check_reconnect.sh)
+        run: sh scripts/check_reconnect.sh --bin build-ci --out "${RUNNER_TEMP}/reconnect"
+
       - name: Run live ASan-killed ai_planner_asan -> flightrec_daemon (LZ4) & verify CRC + post-mortem
         run: |
           OUT="${RUNNER_TEMP}/ci_flightrec"

@@ -455,6 +455,22 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertNotIn("WATCHDOG TIMEOUT", d.text())
         self.assertEqual([p.name for p in d.out.glob("incident_*.mcap")], [])
 
+    def test_a_throttled_planner_can_still_log_its_crash_report(self) -> None:
+        d = self.start("--untrusted-rate-limit", "50").wait_ready()
+        planner = Conn(d.sock)
+        self.assertEqual(planner.register("planner", criticality=3), 0)  # UNTRUSTED_AI
+        trace, logs = planner.channel("/planner/trace"), planner.channel("/flightrec/logs")
+        flood = [planner.publish(trace, seq, b'{"t":1}') for seq in range(300)]
+        self.assertEqual(flood[-1], errno.EAGAIN)
+        # What sanitizer_report.hpp sends from the ASan callback just before the process dies.
+        report = b'{"level":5,"name":"planner","message":"ERROR: AddressSanitizer: heap-buffer-overflow"}'
+        self.assertEqual(planner.publish(logs, 0, report), 0)
+        self.assertEqual(planner.publish(trace, 300, b'{"t":1}'), errno.EAGAIN)  # the trace stays throttled
+        planner.close()
+        self.assertEqual(d.stop(), 0)
+        live = read_mcap_file(next(d.out.glob("flightrec_live_*.mcap")))
+        self.assertTrue(any(m.data == report for m in live.messages))
+
     def test_connections_that_never_register_share_the_untrusted_limit(self) -> None:
         d = self.start("--untrusted-rate-limit", "50").wait_ready()
         anon_a, anon_b, sensor = Conn(d.sock), Conn(d.sock), Conn(d.sock)

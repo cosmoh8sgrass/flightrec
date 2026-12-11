@@ -29,6 +29,10 @@ struct ClientRecord {
   // Token bucket for clients that registered as UNTRUSTED_AI or DIAGNOSTICS.
   double tokens = 0.0;
   uint64_t refill_ns = 0;
+  // A separate small budget on /flightrec/logs, so a client throttled for flooding
+  // can still send the ASan report it writes as it dies.
+  double log_tokens = 0.0;
+  uint64_t log_refill_ns = 0;
   uint64_t throttled = 0;
   uint64_t throttle_log_ms = 0;
 };
@@ -230,7 +234,11 @@ class FlightRecEngine {
           c->timeout_reported = false;
         }
       }
-      if (c != nullptr && is_rate_limited(*c) && !take_token(*c)) {
+      if (c != nullptr && is_rate_limited(*c) &&
+          !take_token(c->tokens, c->refill_ns, static_cast<double>(rate_limit_),
+                      static_cast<double>(rate_limit_)) &&
+          !(hdr.channel_id == sink_.log_channel_id() &&
+            take_token(c->log_tokens, c->log_refill_ns, kLogReserveBurst, kLogReservePerSec))) {
         refuse = true;
         ++c->throttled;
         throttled_total_.fetch_add(1, std::memory_order_relaxed);
@@ -300,17 +308,20 @@ class FlightRecEngine {
                                c.criticality == FLIGHTREC_CRIT_DIAGNOSTICS);
   }
 
-  bool take_token(ClientRecord& c) const {
+  // Token bucket holding at most `cap` tokens, refilled at `per_sec`; starts full.
+  static bool take_token(double& tokens, uint64_t& refill_ns, double cap, double per_sec) {
     const uint64_t now = mono_ns();
-    const double cap = static_cast<double>(rate_limit_);
-    c.tokens = c.refill_ns == 0
-                   ? cap
-                   : std::min(cap, c.tokens + static_cast<double>(now - c.refill_ns) * 1e-9 * cap);
-    c.refill_ns = now;
-    if (c.tokens < 1.0) return false;
-    c.tokens -= 1.0;
+    tokens = refill_ns == 0
+                 ? cap
+                 : std::min(cap, tokens + static_cast<double>(now - refill_ns) * 1e-9 * per_sec);
+    refill_ns = now;
+    if (tokens < 1.0) return false;
+    tokens -= 1.0;
     return true;
   }
+
+  static constexpr double kLogReserveBurst = 8.0;
+  static constexpr double kLogReservePerSec = 2.0;
 
   McapSink& sink_;
   const uint32_t rate_limit_;

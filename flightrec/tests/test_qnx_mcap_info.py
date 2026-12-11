@@ -65,6 +65,7 @@ class QnxMcapInfoTests(unittest.TestCase):
         check = self.verify(out)
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
         self.assertIn("6 messages decoded, 0 errors -> PASS", check.stdout)
+        self.assertIn("Data section CRC  : PASS", check.stdout)
         self.assertIn("- flightrec_recovery", check.stdout)
 
     def test_recover_drops_a_half_written_last_chunk(self) -> None:

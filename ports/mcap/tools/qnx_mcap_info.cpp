@@ -236,6 +236,7 @@ int recover(const std::string& in_path, const std::string& out_path) {
     mcap::McapWriterOptions opts(profile);
     opts.library = "qnx_mcap_info --recover" + (library.empty() ? "" : " (" + library + ")");
     opts.compression = out_compression;
+    opts.enableDataCRC = true;  // off by default upstream; the recorder's own files have it
     auto s = writer.open(tmp_path, opts);
     if (!s.ok()) {
       fatal = "cannot create " + tmp_path + ": " + s.message;

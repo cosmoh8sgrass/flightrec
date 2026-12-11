@@ -270,6 +270,26 @@ int flightrec_close_ocb(resmgr_context_t* ctp,
 
 A periodic 100 ms `CLOCK_MONOTONIC` timer pulse (`pulse_attach` + `SIGEV_PULSE_INIT` + `timer_create`) attached to the same `dispatch_t` catches deadlocked clients that stop sending heartbeats.
 
+### Keep the ASan report, not just the crash
+
+The disconnect pulse tells `/dev/flightrec` *that* the planner died. *Why* it died is in the ASan report, and that goes to the planner's stderr, which is gone once the process is. ASan's runtime can hand you the report before it aborts: register a callback with `__asan_set_error_report_callback()` and send the text into the resource manager while the file descriptor is still open. `flightrec/include/flightrec/sanitizer_report.hpp` does this for `ai_planner`:
+
+```cpp
+// Weak, so a runtime without the hook still links; the forwarder then reports "unavailable".
+extern "C" void __asan_set_error_report_callback(void (*cb)(const char*)) __attribute__((weak));
+
+inline void on_asan_report(const char* report) {
+  // ... JSON-escape `report` into a static buffer (no malloc: we are inside ASan's error path)
+  client->publish(log_channel, seq++, payload, len, ts);           // FATAL foxglove.Log on /flightrec/logs
+  client->inject_fault(FLIGHTREC_FAULT_SANITIZER, 4, "ai_planner", // SANITIZER marker on /flightrec/faults
+                       "AddressSanitizer: heap-buffer-overflow (WRITE of size 21)", false);
+}
+```
+
+On QNX, `write()` and `devctl()` to a resource manager are synchronous `MsgSend()` calls: each one returns only after `/dev/flightrec` has the record in its ring. So the report is in the black box before ASan calls `abort()`, and before the kernel delivers `_PULSE_CODE_DISCONNECT`. The crash snapshot then holds the whole sequence: the report, the `SANITIZER` marker, the `KERNEL_DISCONNECT` about a millisecond later, and `veh_ctrl`'s safe stop.
+
+Two details matter inside the callback. Don't allocate: the process is in the middle of an ASan error report. The client's `publish()` therefore uses `writev()` with the header and payload in place instead of building a `std::vector`. And strip ANSI colour codes: ASan colours its report when stderr is a terminal, as it is over `ssh`.
+
 Build an **ASan-instrumented `ai_planner_asan`** right now and deploy it alongside `/dev/flightrec`:
 
 ```bash
@@ -324,6 +344,8 @@ wait $DPID || true
 
 echo "=== ASan report from ai_planner_asan ==="
 head -n 25 /tmp/qnx_recordings/ai_asan.log
+# Printed by the callback: was the report recorded in the black box? Expect log=ok, fault marker=ok.
+grep "ASan report forwarded" /tmp/qnx_recordings/ai_asan.log
 
 LIVE_MCAP=$(ls -t /tmp/qnx_recordings/flightrec_live_*.mcap | head -n 1)
 /tmp/qnx_mcap/qnx_mcap_info --verify-crc "$LIVE_MCAP"
@@ -380,7 +402,21 @@ Watch the 3D ego vehicle shift from **emerald (`NOMINAL`)** to **amber (`ENVELOP
 
 ![The same recording 2 s later: SAFE_STOP_FALLBACK after the planner missed its 350 ms deadline](img/qnx8-3d-safe-stop.png)
 
-These frames are from a real QNX 8.0 LZ4 recording (`flightrec_live_1796917613.mcap`, 10.15× compression), opened in Lichtblick 1.31 with `host/foxglove_studio_layout.json`. Visit **`http://127.0.0.1:8080`** for the Mission Control dashboard served by `foxglove_bridge.py`:
+These frames are from a real QNX 8.0 LZ4 recording (`flightrec_live_1796917613.mcap`, 10.15× compression), opened in Lichtblick 1.31 with `host/foxglove_studio_layout.json`. The layout's Log panel reads `/flightrec/logs`, so the planner's own ASan report shows up there as a `FATAL` entry at the moment of the crash.
+
+Now ask the post-mortem about the crash snapshot itself. It finds the ASan report in the sealed file, pulls out the error class, the access and the first user-code frames, and works out how long before the kernel disconnect the report was recorded. QNX has no symbolizer on the target, so frames come out as `module+offset`. The report then prints the exact host command that resolves them:
+
+```bash
+CRASH_MCAP="$(ls recordings/qnx8-run/incident_*_crash_ai_planner.mcap | head -n 1)"
+python3 host/ai_postmortem.py "$CRASH_MCAP" --no-llm | sed -n '/AddressSanitizer Report Recovered/,/^```$/p'
+# - **Symbolize on the host:** `ntox86_64-addr2line -Cfpe ai_planner_asan 0x... 0x...`
+ntox86_64-addr2line -Cfpe build-qnx-x86_64/ai_planner_asan <offsets from the line above>
+# trigger_heap_overflow(char const*) at .../flightrec/sim/ai_planner.cpp:58
+```
+
+With an LLM key set (`GEMINI_API_KEY`, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`) and without `--no-llm`, the same evidence goes into the prompt, so the narrative names the faulting line and the fix instead of guessing from telemetry.
+
+Visit **`http://127.0.0.1:8080`** for the Mission Control dashboard served by `foxglove_bridge.py`:
 
 ![Mission Control dashboard replaying the QNX 8.0 recording: SAFE_CONTAINED, 674 messages, 11 CRC-checked LZ4 chunks](img/mission-control.png)
 
@@ -393,6 +429,7 @@ You have built and verified an end-to-end QNX OS 8.0 debugging and black-box rec
 
 - **Sanitizers on QNX 8.0:** Caught a heap-buffer-overflow and signed integer overflow with `-fsanitize=address,undefined -lasan -lubsan` under `on -ad`, resolved stack offsets with `ntox86_64-addr2line`, and verified the no-runtime UBSan trap and `librcheck` fallbacks.
 - **Microkernel fault detection:** Connected an ASan-instrumented process directly to `/dev/flightrec`, letting QNX Neutrino's `_PULSE_CODE_DISCONNECT` → `io_funcs.close_ocb` and a 100 ms `SIGEV_PULSE` timer watchdog seal crash-safe telemetry automatically.
+- **Sanitizer reports that survive the crash:** Used `__asan_set_error_report_callback()` and synchronous resource-manager `MsgSend()` to record the ASan report in the black box before the process aborted, then resolved its offsets on the host from the sealed file.
 - **Industry-standard robotics telemetry:** Built **Foxglove MCAP** with LZ4 & Zstd compression for QNX 8.0, verified every chunk CRC32 natively with `qnx_mcap_info --verify-crc`, and visualized the incident in 3D.
 
 ### Next Steps

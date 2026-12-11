@@ -248,6 +248,49 @@ class Client {
     return send_devctl(DCMD_FLIGHTREC_GET_STATS, &stats_out, sizeof(stats_out));
   }
 
+  // The JSON that `cat /dev/flightrec` prints. It carries what the fixed-size
+  // stats struct cannot, such as why the live recording stopped being written.
+  bool read_status_json(std::string& json_out) {
+    json_out.clear();
+    if (fd_ < 0) {
+      return false;
+    }
+#if defined(__QNX__) || defined(__QNXNTO__)
+    // The resource manager builds a fresh status each time a read starts at offset 0.
+    if (::lseek(fd_, 0, SEEK_SET) < 0) {
+      return false;
+    }
+    char buf[1024];
+    for (;;) {
+      ssize_t n = ::read(fd_, buf, sizeof(buf));
+      if (n < 0) {
+        if (errno == EINTR) continue;
+        return false;
+      }
+      if (n == 0) break;
+      json_out.append(buf, static_cast<size_t>(n));
+    }
+    return true;
+#else
+    flightrec_posix_frame_t frame {};
+    frame.magic = FLIGHTREC_MSG_MAGIC;
+    frame.op = FLIGHTREC_POSIX_OP_READ;
+    if (!write_all(&frame, sizeof(frame))) {
+      return false;
+    }
+    flightrec_posix_reply_t rep {};
+    if (!read_all(&rep, sizeof(rep))) {
+      return false;
+    }
+    json_out.resize(rep.payload_len);
+    if (rep.payload_len > 0 && !read_all(&json_out[0], rep.payload_len)) {
+      json_out.clear();
+      return false;
+    }
+    return rep.status == 0;
+#endif
+  }
+
  private:
   bool send_devctl(uint32_t cmd, void* data, size_t len) {
     if (fd_ < 0) {

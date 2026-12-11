@@ -278,6 +278,9 @@ class PosixDaemonTests(unittest.TestCase):
         res = run([binary("flightrec_ctl"), "--device", str(d.sock), "seal", "x"])
         self.assertNotEqual(res.returncode, 0, res.stdout)
         self.assertIn("could not write the snapshot", res.stderr)
+        # The live file was opened before the chmod and is still being written.
+        res = run([binary("flightrec_ctl"), "--device", str(d.sock), "status"])
+        self.assertIn("Recording         : OK", res.stdout)
         conn = Conn(d.sock)
         self.assertEqual(conn.stats()["snapshots_sealed"], 0)
         conn.close()
@@ -297,8 +300,12 @@ class PosixDaemonTests(unittest.TestCase):
         deadline = time.monotonic() + 5
         while not conn.status_json()["recording_error"] and time.monotonic() < deadline:
             time.sleep(0.1)
-        self.assertTrue(conn.status_json()["recording_error"])
+        error = conn.status_json()["recording_error"]
+        self.assertTrue(error)
         conn.close()
+        res = run([binary("flightrec_ctl"), "--device", str(d.sock), "status"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(f"Recording         : FAILED ({error})", res.stdout)
         self.assertEqual(d.stop(), 0, "the daemon must survive a full disk / size limit")
         self.assertIn("recording is incomplete", d.text())
 

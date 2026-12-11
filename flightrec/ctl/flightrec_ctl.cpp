@@ -18,7 +18,7 @@ void on_sig(int) { g_stop = 1; }
 void print_usage(const char* prog) {
   std::cout << "Usage: " << prog << " [--device <path>] <command> [args]\n"
             << "Commands:\n"
-            << "  status                      Query live /dev/flightrec counters via DCMD_FLIGHTREC_GET_STATS\n"
+            << "  status                      Live /dev/flightrec counters (DCMD_FLIGHTREC_GET_STATS) and whether the recording is intact\n"
             << "  watch [interval_ms]         Live terminal monitor (default 250 ms refresh; Ctrl+C to exit)\n"
             << "  seal [reason]               Seal a crash-safe pre-fault .mcap snapshot via DCMD_FLIGHTREC_SEAL_SNAPSHOT\n"
             << "  fault <source> <reason>     Inject a structured fault marker & seal snapshot via DCMD_FLIGHTREC_INJECT_FAULT\n";
@@ -41,6 +41,32 @@ void print_stats(const flightrec_stats_t& s) {
             << "Clock cycles/sec  : " << s.qnx_cycles_per_sec << "\n"
             << "Active MCAP       : " << s.active_mcap_path << "\n"
             << "Last snapshot     : " << s.last_snapshot_path << "\n";
+}
+
+// Value of a string field in the daemon's flat status JSON; false if absent.
+bool json_string_field(const std::string& json, const std::string& key, std::string& out) {
+  const std::string marker = "\"" + key + "\":\"";
+  size_t pos = json.find(marker);
+  if (pos == std::string::npos) return false;
+  out.clear();
+  for (pos += marker.size(); pos < json.size() && json[pos] != '"'; ++pos) {
+    if (json[pos] == '\\' && pos + 1 < json.size()) ++pos;
+    out += json[pos];
+  }
+  return pos < json.size();
+}
+
+// The stats struct has no room for the write error, so it comes from the status JSON.
+void print_recording_state(flightrec::Client& client) {
+  std::string json;
+  std::string error;
+  if (!client.read_status_json(json) || !json_string_field(json, "recording_error", error)) return;
+  if (error.empty()) {
+    std::cout << "Recording         : OK\n";
+  } else {
+    std::cout << "Recording         : FAILED (" << error
+              << "); the live .mcap ends at the last good write\n";
+  }
 }
 
 }  // namespace
@@ -85,6 +111,7 @@ int main(int argc, char** argv) {
       return EXIT_FAILURE;
     }
     print_stats(s);
+    print_recording_state(client);
     return EXIT_SUCCESS;
   }
 
@@ -119,6 +146,7 @@ int main(int argc, char** argv) {
       prev_t = now_t;
       std::cout << "\033[2J\033[H";
       print_stats(s);
+      print_recording_state(client);
       std::cout << std::fixed << std::setprecision(1)
                 << "Ingest rate       : " << rate << " msg/s\n";
       std::cout.flush();

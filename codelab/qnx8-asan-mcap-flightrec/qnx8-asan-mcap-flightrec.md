@@ -344,6 +344,9 @@ echo "=== Typed devctl() stats ==="
 kill -INT $DPID
 wait $DPID || true
 
+echo "=== Priority each client was handled at ==="
+grep "Priority inheritance" /tmp/qnx_recordings/daemon.log
+
 echo "=== ASan report from ai_planner_asan ==="
 head -n 25 /tmp/qnx_recordings/ai_asan.log
 # Printed by the callback: was the report recorded in the black box? Expect log=ok, fault marker=ok.
@@ -378,6 +381,18 @@ CRC32 Verification: 11 chunks CRC-verified, 674 messages decoded, 0 errors -> PA
 ```
 
 The last command uses the port's own reader to print `/flightrec/logs` from the sealed file: a `FATAL ai_planner` entry followed by the same `ERROR: AddressSanitizer: heap-buffer-overflow` lines. On a robot with no host attached, that is enough to see why the planner died.
+
+### See whose priority the recorder ran at
+
+`/dev/flightrec` has a single receive thread started at `--ipc-prio` 20, yet it never handles the controller's logging at 20. A `write()` is a `MsgSend()`, and QNX runs the receiving thread at the sender's priority while it handles the message ([priority inheritance](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.sys_arch/topic/ipc_Priority_inheritance_messages.html)). `veh_ctrl` sends at `SCHED_FIFO` 24, so its messages are handled at 24. The untrusted planner sends at its own, lower priority, so a flood from it runs below the controller instead of at the recorder's 20.
+
+You don't have to take that on trust. For each client's first few `write()`s, `flightrec_write()` reads its own running priority with `pthread_getschedparam()`. It keeps the `sched_curpriority` field, which is the priority the kernel is scheduling the thread at right now. It stores that next to `ctp->info.priority`, the sender's priority. When the client disconnects, or dies, the recorder logs the pair. The `grep` in the run above prints one line per client, for example:
+
+```text
+[flightrec] Priority inheritance: 'veh_ctrl' (pid ...) sent at priority 24; /dev/flightrec handled it at priority 24 (lowest of its first 8 messages)
+```
+
+`perception_sim` and `ai_planner` show their own priority on both sides of that line. `scripts/verify_qnx_phase4.sh` fails unless every pair matches. Try `veh_ctrl --rt-prio 30`: both numbers on its line should follow.
 
 *(Prefer a 1-command automated run using the standard `SIGSEGV` planner? Run `FLIGHTREC_COMPRESSION=lz4 ./scripts/deploy_and_demo_qnx.sh`, which runs the full sequence, prints `cat /dev/flightrec` and `flightrec_ctl status` before stopping the daemon, verifies chunk CRCs on QNX, and pulls all `.mcap` files into `recordings/qnx8-run/`.)*
 

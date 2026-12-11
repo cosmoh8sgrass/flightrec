@@ -56,11 +56,27 @@ bool json_string_field(const std::string& json, const std::string& key, std::str
   return pos < json.size();
 }
 
-// The stats struct has no room for the write error, so it comes from the status JSON.
+// Digits of a number field in the same JSON, or "" if absent.
+std::string json_number_field(const std::string& json, const std::string& key) {
+  const std::string marker = "\"" + key + "\":";
+  size_t pos = json.find(marker);
+  if (pos == std::string::npos) return "";
+  std::string out;
+  for (pos += marker.size(); pos < json.size() && json[pos] >= '0' && json[pos] <= '9'; ++pos) {
+    out += json[pos];
+  }
+  return out;
+}
+
+// The stats struct is a fixed ABI with no room for these, so they come from the status JSON.
 void print_recording_state(flightrec::Client& client) {
   std::string json;
   std::string error;
   if (!client.read_status_json(json) || !json_string_field(json, "recording_error", error)) return;
+  const std::string throttled = json_number_field(json, "throttled_messages");
+  const std::string deleted = json_number_field(json, "snapshots_deleted");
+  if (!throttled.empty()) std::cout << "Throttled msgs    : " << throttled << " (--untrusted-rate-limit)\n";
+  if (!deleted.empty()) std::cout << "Snapshots deleted : " << deleted << " (--max-snapshots / --max-snapshot-mb)\n";
   if (error.empty()) {
     std::cout << "Recording         : OK\n";
   } else {

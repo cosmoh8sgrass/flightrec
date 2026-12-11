@@ -360,6 +360,8 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertLess(accepted, 100, "about one second's worth (50) plus refill")
         self.assertEqual([ctrl.publish(ch_c, seq, b'{"t":1}') for seq in range(300)], [0] * 300)
         self.assertEqual(ctrl.status_json()["throttled_messages"], 300 - accepted)
+        res = run([binary("flightrec_ctl"), "--device", str(d.sock), "status"])
+        self.assertIn(f"Throttled msgs    : {300 - accepted} ", res.stdout)
         planner.close()
         ctrl.close()
         self.assertEqual(d.stop(), 0)

@@ -82,3 +82,6 @@ jobs:
           make -C codelab/qnx8-asan-mcap-flightrec all
           (codelab/qnx8-asan-mcap-flightrec/buggy_sensor_asan 2>&1 || true) | grep -q "AddressSanitizer"
           (codelab/qnx8-asan-mcap-flightrec/buggy_sensor_asan --ubsan 2>&1 || true) | grep -qi "runtime error"
+
+      - name: Verify ports/mcap finds LZ4 + Zstd in build-files and staged dependency layouts
+        run: ./ports/mcap/tests/test_dep_layouts.sh

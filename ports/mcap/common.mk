@@ -32,7 +32,11 @@ ALL_DEPENDENCIES = $(NAME)_all
 
 include $(MKFILES_ROOT)/qtargets.mk
 
-CMAKE_FIND_ROOT_PATH := $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX);$(INSTALL_ROOT)/$(CPUVARDIR);$(QNX_TARGET)/$(CPUVARDIR)/$(PREFIX);$(QNX_TARGET)/$(CPUVARDIR);$(QNX_TARGET)
+# $(INSTALL_ROOT) is a root for the same reason $(QNX_TARGET) is: Makefile-based ports
+# such as build-files' ports/zstd install headers to $(INSTALL_ROOT)/usr/local/include,
+# outside $(CPUVARDIR). It comes after the $(CPUVARDIR) roots so libraries still resolve
+# from the arch directory, and before $(QNX_TARGET) so staged headers win over the SDP's.
+CMAKE_FIND_ROOT_PATH := $(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX);$(INSTALL_ROOT)/$(CPUVARDIR);$(INSTALL_ROOT);$(QNX_TARGET)/$(CPUVARDIR)/$(PREFIX);$(QNX_TARGET)/$(CPUVARDIR);$(QNX_TARGET)
 CMAKE_MODULE_PATH := $(QNX_TARGET)/$(CPUVARDIR)/$(PREFIX)/lib/cmake;$(INSTALL_ROOT)/$(CPUVARDIR)/$(PREFIX)/lib/cmake
 
 CXXFLAGS += $(FLAGS) \

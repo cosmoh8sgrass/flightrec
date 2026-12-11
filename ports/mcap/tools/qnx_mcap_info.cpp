@@ -6,6 +6,7 @@
 #include <mcap/crc32.hpp>
 #include <mcap/reader.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <iomanip>
@@ -57,6 +58,43 @@ std::string json_number_field(std::string_view json, std::string_view key) {
   size_t start = pos + needle.size();
   size_t end = json.find_first_of(",}", start);
   return std::string(json.substr(start, end == std::string_view::npos ? end : end - start));
+}
+
+// CRC-32 of file bytes [begin, end), read in 1 MiB blocks.
+bool crc_of_range(mcap::IReadable& src, uint64_t begin, uint64_t end, uint32_t* out) {
+  uint32_t crc = mcap::internal::CRC32_INIT;
+  for (uint64_t pos = begin; pos < end;) {
+    const uint64_t want = std::min<uint64_t>(end - pos, 1u << 20);
+    std::byte* data = nullptr;
+    if (src.read(&data, pos, want) != want || data == nullptr) return false;
+    crc = mcap::internal::crc32Update(crc, data, want);
+    pos += want;
+  }
+  *out = mcap::internal::crc32Final(crc);
+  return true;
+}
+
+// Checks a whole-section CRC the writer stored (0 means "not recorded").
+// Returns the number of errors (0 or 1).
+uint64_t check_section_crc(mcap::IReadable& src, const char* label, uint64_t begin, uint64_t end,
+                           uint32_t expected) {
+  std::cout << label;
+  if (expected == 0) {
+    std::cout << "not recorded\n";
+    return 0;
+  }
+  uint32_t actual = 0;
+  if (!crc_of_range(src, begin, end, &actual)) {
+    std::cout << "FAIL (could not read bytes " << begin << "-" << end << ")\n";
+    return 1;
+  }
+  if (actual != expected) {
+    std::cout << "FAIL (expected=0x" << std::hex << expected << " actual=0x" << actual << std::dec
+              << ")\n";
+    return 1;
+  }
+  std::cout << "PASS\n";
+  return 0;
 }
 
 const char* log_level_name(const std::string& level) {
@@ -127,6 +165,14 @@ int main(int argc, char** argv) {
     } else if (a == "-h" || a == "--help") {
       std::cout << "Usage: " << argv[0] << kUsage;
       return EXIT_SUCCESS;
+    } else if (!a.empty() && a[0] == '-') {
+      // A misspelt --verify-crc used to be taken as the file name and skip verification.
+      std::cerr << "[qnx_mcap_info] Unknown option or missing value: " << a << "\nUsage: " << argv[0]
+                << kUsage;
+      return 2;
+    } else if (!path.empty()) {
+      std::cerr << "[qnx_mcap_info] Give one file (got " << path << " and " << a << ")\n";
+      return 2;
     } else {
       path = a;
     }
@@ -218,6 +264,7 @@ int main(int argc, char** argv) {
 
   if (verify_crc) {
     uint64_t chunks_checked = 0;
+    uint64_t chunks_without_crc = 0;
     uint64_t crc_errors = 0;
     uint64_t read_count = 0;
     uint64_t read_errors = 0;
@@ -281,23 +328,62 @@ int main(int argc, char** argv) {
         return;
       }
 
-      if (chunk.uncompressedCrc != 0) {
-        uint32_t calc = mcap::internal::crc32Final(
-            mcap::internal::crc32Update(mcap::internal::CRC32_INIT, raw_bytes, raw_len));
-        if (calc != chunk.uncompressedCrc) {
-          std::cerr << "  [CRC MISMATCH] expected=0x" << std::hex << chunk.uncompressedCrc
-                    << " actual=0x" << calc << std::dec << "\n";
-          ++crc_errors;
-          return;
-        }
+      // A CRC of 0 means the writer did not compute one: nothing was checked.
+      if (chunk.uncompressedCrc == 0) {
+        ++chunks_without_crc;
+        return;
+      }
+      uint32_t calc = mcap::internal::crc32Final(
+          mcap::internal::crc32Update(mcap::internal::CRC32_INIT, raw_bytes, raw_len));
+      if (calc != chunk.uncompressedCrc) {
+        std::cerr << "  [CRC MISMATCH] expected=0x" << std::hex << chunk.uncompressedCrc
+                  << " actual=0x" << calc << std::dec << "\n";
+        ++crc_errors;
+        return;
       }
       ++chunks_checked;
+    };
+    bool data_end_seen = false;
+    mcap::ByteOffset data_end_offset = 0;
+    uint32_t data_section_crc = 0;
+    tr.onDataEnd = [&](const mcap::DataEnd& de, mcap::ByteOffset offset) {
+      data_end_seen = true;
+      data_end_offset = offset;
+      data_section_crc = de.dataSectionCrc;
+    };
+    bool footer_seen = false;
+    mcap::ByteOffset footer_offset = 0;
+    mcap::Footer footer;
+    tr.onFooter = [&](const mcap::Footer& f, mcap::ByteOffset offset) {
+      footer_seen = true;
+      footer_offset = offset;
+      footer = f;
     };
 
     while (tr.next()) {
     }
     if (!tr.status().ok()) {
       std::cerr << "  [RECORD STREAM ERROR] " << tr.status().message << "\n";
+      ++crc_errors;
+    }
+
+    // Chunk CRCs cover only chunk contents; these two cover everything else, e.g.
+    // schemas, channels and metadata outside chunks, and the summary's indexes.
+    std::cout << "\n";
+    if (data_end_seen) {
+      crc_errors += check_section_crc(*src, "Data section CRC  : ", 0, data_end_offset,
+                                      data_section_crc);
+    } else {
+      std::cout << "Data section CRC  : FAIL (no DataEnd record)\n";
+      ++crc_errors;
+    }
+    if (footer_seen) {
+      // From the summary start (or the footer itself) through the footer's summary_offset_start.
+      const uint64_t begin = footer.summaryStart != 0 ? footer.summaryStart : footer_offset;
+      const uint64_t end = footer_offset + 1 + 8 + 8 + 8;
+      crc_errors += check_section_crc(*src, "Summary CRC       : ", begin, end, footer.summaryCrc);
+    } else {
+      std::cout << "Summary CRC       : FAIL (no Footer record)\n";
       ++crc_errors;
     }
 
@@ -312,8 +398,11 @@ int main(int argc, char** argv) {
     }
 
     const uint64_t total_errors = crc_errors + read_errors;
-    std::cout << "\nCRC32 Verification: " << chunks_checked << " chunks CRC-verified, "
-              << read_count << " messages decoded, " << total_errors << " errors -> "
+    std::cout << "\nCRC32 Verification: " << chunks_checked << " chunks CRC-verified, ";
+    if (chunks_without_crc > 0) {
+      std::cout << chunks_without_crc << " chunks without a CRC (not checked), ";
+    }
+    std::cout << read_count << " messages decoded, " << total_errors << " errors -> "
               << (total_errors == 0 ? "PASS" : "FAIL") << "\n";
     reader.close();
     return total_errors == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

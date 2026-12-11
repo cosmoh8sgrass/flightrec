@@ -66,8 +66,8 @@ jobs:
           ./build-ci/mcap_qnx_tests
           ./build-ci/mcap_upstream_unit_tests --reporter compact
 
-      - name: Drive flightrec_daemon, flightrec_ctl & simulators over the POSIX transport (LZ4 + Zstd build)
-        run: FLIGHTREC_BUILD_DIR=build-ci python3 -m unittest -v flightrec/tests/test_posix_daemon.py
+      - name: Drive flightrec_daemon, flightrec_ctl, simulators & qnx_mcap_info (LZ4 + Zstd build)
+        run: FLIGHTREC_BUILD_DIR=build-ci python3 -m unittest -v flightrec/tests/test_posix_daemon.py flightrec/tests/test_qnx_mcap_info.py
 
       - name: Run live ASan-killed ai_planner_asan -> flightrec_daemon (LZ4) & verify CRC + post-mortem
         run: |
@@ -112,7 +112,7 @@ jobs:
 
       # The Makefile build has no codecs, so this covers the "--compression lz4 without LZ4" refusal.
       - name: Drive flightrec_daemon & simulators again on the Makefile build (no codecs)
-        run: FLIGHTREC_BUILD_DIR=build-local python3 -m unittest -v flightrec/tests/test_posix_daemon.py
+        run: FLIGHTREC_BUILD_DIR=build-local python3 -m unittest -v flightrec/tests/test_posix_daemon.py flightrec/tests/test_qnx_mcap_info.py
 
       - name: Verify Codelab ASan & UBSan companion reproducer
         run: |

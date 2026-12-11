@@ -336,9 +336,13 @@ def _msg_rec(channel_id: int, seq: int, t_ns: int, payload: dict) -> bytes:
 
 
 def build_mcap(
-    chunks: list, corrupt_chunk: int = -1, crc_chunks: bool = True, truncate_tail: int = 0
+    chunks: list, corrupt_chunk: int = -1, crc_chunks: bool = True, truncate_tail: int = 0,
+    data_crc_xor: int = 0, summary_crc_xor: int = 0,
 ) -> bytes:
-    """chunks: list of lists of (topic, t_ns, payload). Channel ids follow topic order of first use."""
+    """chunks: list of lists of (topic, t_ns, payload). Channel ids follow topic order of first use.
+
+    The *_xor arguments damage the DataEnd / Footer CRCs (flightrec/tests/test_qnx_mcap_info.py).
+    """
     out = bytearray(b"\x89MCAP0\r\n")
     out += _rec(0x01, _s("") + _s("qnx-mcap-test"))
     out += _rec(0x03, struct.pack("<H", 1) + _s("qnx.Test") + _s("jsonschema") + _s("{}"))
@@ -357,12 +361,12 @@ def build_mcap(
         times = [t_ns for _, t_ns, _ in chunk] or [0]
         body = struct.pack("<QQQI", min(times), max(times), len(records), crc) + _s("") + struct.pack("<Q", len(records)) + records
         out += _rec(0x06, body)
-    out += _rec(0x0F, struct.pack("<I", zlib.crc32(bytes(out)) & 0xFFFFFFFF))
+    out += _rec(0x0F, struct.pack("<I", (zlib.crc32(bytes(out)) ^ data_crc_xor) & 0xFFFFFFFF))
     summary_start = len(out)
     out += _rec(0x0B, struct.pack("<QHIIIIQQ", seq, 1, len(topics), 0, 0, len(chunks), 0, 0) + struct.pack("<I", 0))
     footer_start = len(out)
     footer_prefix = struct.pack("<BQQQ", 0x02, 20, summary_start, 0)
-    summary_crc = zlib.crc32(bytes(out[summary_start:footer_start]) + footer_prefix) & 0xFFFFFFFF
+    summary_crc = (zlib.crc32(bytes(out[summary_start:footer_start]) + footer_prefix) ^ summary_crc_xor) & 0xFFFFFFFF
     out += footer_prefix + struct.pack("<I", summary_crc)
     out += b"\x89MCAP0\r\n"
     return bytes(out[: len(out) - truncate_tail]) if truncate_tail else bytes(out)

@@ -34,6 +34,7 @@ BUILD_DIR = os.environ.get("FLIGHTREC_BUILD_DIR", "")
 MAGIC = 0x46524543
 OP_DEVCTL, OP_WRITE, OP_READ = 1, 2, 3
 DCMD_REGISTER_CLIENT = 0x4601
+DCMD_UNREGISTER_CLIENT = 0x4602
 DCMD_REGISTER_SCHEMA = 0x4603
 DCMD_REGISTER_CHANNEL = 0x4604
 DCMD_SEAL_SNAPSHOT = 0x4606
@@ -405,6 +406,18 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertEqual([m for m in live.messages if topic[m.channel_id] == "/flightrec/faults"], [])
         logs = [json.loads(m.data)["message"] for m in live.messages if topic[m.channel_id] == "/flightrec/logs"]
         self.assertTrue(any("still connected when the recorder stopped" in m for m in logs), logs)
+
+    def test_a_client_that_unregistered_is_not_watched_any_more(self) -> None:
+        d = self.start().wait_ready()
+        ctrl = Conn(d.sock)
+        self.addCleanup(ctrl.close)
+        self.assertEqual(ctrl.register("ctrl", timeout_ms=300, criticality=2), 0)
+        self.assertEqual(ctrl.request(OP_DEVCTL, DCMD_UNREGISTER_CLIENT)[0], 0)
+        time.sleep(1.0)  # still connected, shutting down slowly, no more heartbeats
+        ctrl.close()
+        self.assertEqual(d.stop(), 0)
+        self.assertNotIn("WATCHDOG TIMEOUT", d.text())
+        self.assertEqual([p.name for p in d.out.glob("incident_*.mcap")], [])
 
     def test_connections_that_never_register_share_the_untrusted_limit(self) -> None:
         d = self.start("--untrusted-rate-limit", "50").wait_ready()

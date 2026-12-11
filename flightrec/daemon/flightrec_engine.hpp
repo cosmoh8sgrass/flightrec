@@ -157,13 +157,16 @@ class FlightRecEngine {
 
   // Invoked every 100 ms by QNX timer pulse (SIGEV_PULSE) or POSIX watchdog thread.
   void check_watchdogs() {
-    const uint64_t now = mono_ms();
     std::vector<ClientRecord> expired;
     {
       std::lock_guard<std::mutex> lock(mu_);
+      // Read under the lock: a heartbeat stored between an earlier read and here would
+      // be newer than `now`, and the unsigned difference a false timeout.
+      const uint64_t now = mono_ms();
       for (auto& kv : clients_) {
         auto& c = kv.second;
-        if (c.heartbeat_timeout_ms > 0 && !c.timeout_reported &&
+        // After a graceful unregister the client may take its time to close.
+        if (c.heartbeat_timeout_ms > 0 && !c.timeout_reported && !c.graceful_close &&
             (now - c.last_seen_ms) > c.heartbeat_timeout_ms) {
           c.timeout_reported = true;
           expired.push_back(c);

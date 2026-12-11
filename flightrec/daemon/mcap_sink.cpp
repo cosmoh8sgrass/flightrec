@@ -459,9 +459,28 @@ class McapSink::Impl {
             std::chrono::steady_clock::now().time_since_epoch())
             .count());
     const uint64_t due_ms = now_ms + cfg_.posttrigger_ms;
+    // A request like one still waiting is already covered by it: the history it seals
+    // runs past this trigger. Without merging, a client that faults in a loop queues
+    // one full-history copy and one file per fault.
+    size_t waiting = 0;
+    bool dropped = false;
     {
       std::lock_guard<std::mutex> lock(snap_req_mu_);
-      pending_snapshots_.push_back(PendingSnapshot{reason, due_ms});
+      auto same = std::find_if(pending_snapshots_.begin(), pending_snapshots_.end(),
+                               [&](const PendingSnapshot& p) { return p.reason == reason; });
+      if (same != pending_snapshots_.end()) {
+        ++same->triggers;
+      } else if (pending_snapshots_.size() >= kMaxPendingSnapshots) {
+        dropped = true;
+        waiting = pending_snapshots_.size();
+      } else {
+        pending_snapshots_.push_back(PendingSnapshot{reason, due_ms, 1});
+      }
+    }
+    if (dropped) {
+      std::cerr << "[flightrec] WARNING: " << waiting
+                << " snapshots already waiting; not sealing one for '" << reason << "'\n";
+      return;
     }
     cv_.notify_one();
   }
@@ -473,6 +492,7 @@ class McapSink::Impl {
             .count());
     while (true) {
       std::string reason;
+      uint32_t triggers = 1;
       {
         std::lock_guard<std::mutex> lock(snap_req_mu_);
         auto it = pending_snapshots_.begin();
@@ -481,13 +501,15 @@ class McapSink::Impl {
         }
         if (it == pending_snapshots_.end()) break;
         reason = std::move(it->reason);
+        triggers = it->triggers;
         pending_snapshots_.erase(it);
       }
-      (void)seal_snapshot(reason);
+      (void)seal_snapshot(reason, triggers);
     }
   }
 
-  std::string seal_snapshot(const std::string& reason) {
+  // triggers: how many requests this snapshot answers (see request_async_snapshot).
+  std::string seal_snapshot(const std::string& reason, uint32_t triggers = 1) {
     // First drain pending ring records so the triggering fault/pre-crash frames are captured
     drain_once();
 
@@ -568,6 +590,7 @@ class McapSink::Impl {
     meta.metadata["trigger_reason"] = reason;
     meta.metadata["snapshot_seq"] = std::to_string(seq);
     meta.metadata["records_captured"] = std::to_string(records.size());
+    meta.metadata["triggers"] = std::to_string(triggers);
     meta.metadata["sealed_at_ns"] = std::to_string(wall_now_ns());
     meta.metadata["arch"] = kTargetArch;
 #if defined(__QNX__) || defined(__QNXNTO__)
@@ -947,7 +970,9 @@ class McapSink::Impl {
   struct PendingSnapshot {
     std::string reason;
     uint64_t due_ms = 0;
+    uint32_t triggers = 1;
   };
+  static constexpr size_t kMaxPendingSnapshots = 64;
   std::mutex snap_req_mu_;
   std::deque<PendingSnapshot> pending_snapshots_;
 

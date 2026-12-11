@@ -424,6 +424,21 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertEqual((status, REG_CHANNEL.unpack(body)[3]), (0, 0))
         self.assertEqual(conn.publish(ch, 0, b'{"t":1}'), 0)
 
+    def test_faults_while_a_snapshot_waits_are_merged_into_it(self) -> None:
+        d = self.start("--posttrigger-ms", "1500").wait_ready()
+        for n in range(5):  # a client faulting in a loop
+            res = run([binary("flightrec_ctl"), "--device", str(d.sock), "fault", "looper", f"try {n}"])
+            self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(d.stop(), 0)  # seals what is still waiting
+        snaps = sorted(d.out.glob("incident_*.mcap"))
+        self.assertEqual([p.name for p in snaps], ["incident_001_fault_looper.mcap"])
+        snap = read_mcap_file(snaps[0])
+        incident = next(m for m in snap.metadata if m.name == "qnx.flightrec.incident")
+        self.assertEqual(incident.metadata["triggers"], "5")
+        topic = {cid: ch.topic for cid, ch in snap.channels.items()}
+        faults = [json.loads(m.data)["reason"] for m in snap.messages if topic[m.channel_id] == "/flightrec/faults"]
+        self.assertEqual(faults, [f"try {n}" for n in range(5)])
+
     def test_a_client_that_unregistered_is_not_watched_any_more(self) -> None:
         d = self.start().wait_ready()
         ctrl = Conn(d.sock)
@@ -528,6 +543,30 @@ class PosixDaemonTests(unittest.TestCase):
             self.fail("a second veh_ctrl bound the same UDP port and took part of the commands")
         self.assertNotEqual(second.returncode, 0)
         self.assertIn("UDP bind", out)
+
+    def test_a_planner_flipping_between_safe_and_unsafe_commands_is_one_breach(self) -> None:
+        d = self.start().wait_ready()
+        port = free_port(socket.SOCK_DGRAM)
+        veh = subprocess.Popen(
+            [binary("veh_ctrl"), "--device", str(d.sock), "--udp-port", str(port), "--duration-ms", "2500"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(lambda: veh.poll() is None and (veh.kill(), veh.wait()))
+        cmd = struct.Struct("<IIQddd")
+        seq = 0
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            while veh.poll() is None and seq < 200:  # 30 m/s, 5 m/s, 30 m/s, ... at 20 Hz
+                speed = 30.0 if seq % 2 == 0 else 5.0
+                udp.sendto(cmd.pack(0x4149434D, seq, time.time_ns(), speed, 0.0, 0.9), ("127.0.0.1", port))
+                seq += 1
+                time.sleep(0.05)
+        out, _ = veh.communicate(timeout=10)
+        self.assertEqual(veh.returncode, 0, out)
+        self.assertEqual(d.stop(), 0)
+        self.assertEqual([p.name for p in d.out.glob("incident_*.mcap")], ["incident_001_fault_veh_ctrl.mcap"])
+        live = read_mcap_file(next(d.out.glob("flightrec_live_*.mcap")))
+        topic = {cid: ch.topic for cid, ch in live.channels.items()}
+        telem = [json.loads(m.data) for m in live.messages if topic[m.channel_id] == "/vehicle/telemetry"]
+        self.assertGreater(sum(t["safety_mode"] == "ENVELOPE_CLAMP" for t in telem), 5)  # still clamped every time
 
     def test_controller_holds_until_the_planner_and_reports_loop_timing(self) -> None:
         d = self.start().wait_ready()

@@ -47,6 +47,10 @@ struct AiUdpCmd {
 };
 
 constexpr uint32_t kAiCmdMagic = 0x4149434Du;  // 'AICM'
+// A breach or a fallback is reported once per episode, which ends after this long
+// without one: a planner flipping between safe and unsafe commands every tick would
+// otherwise seal a snapshot ten times a second.
+constexpr uint64_t kEpisodeEndMs = 1000;
 constexpr double kMaxSafeSpeedMps = 14.0;
 constexpr double kMaxSafeSteerRad = 0.45;
 constexpr double kMaxAccelMps2 = 4.5;
@@ -233,6 +237,7 @@ int main(int argc, char** argv) {
   bool ever_received_ai = false;
   bool breach_reported = false;
   bool fallback_reported = false;
+  uint64_t last_unsafe_ms = 0;
 
   const uint64_t start_ms = steady_ms();
   uint32_t seq = 0;
@@ -281,6 +286,7 @@ int main(int argc, char** argv) {
     while (::recv(ufd, &cmd, sizeof(cmd), 0) == static_cast<ssize_t>(sizeof(cmd))) {
       if (cmd.magic != kAiCmdMagic) continue;
       if (!std::isfinite(cmd.target_speed_mps) || !std::isfinite(cmd.target_steering_rad)) {
+        last_unsafe_ms = loop_start;
         if (!breach_reported) {
           breach_reported = true;
           client.inject_fault(
@@ -320,6 +326,7 @@ int main(int argc, char** argv) {
       safe_target_speed = 0.0;
       safe_target_steer = 0.0;
       clamped = true;
+      last_unsafe_ms = loop_start;
       if (!fallback_reported) {
         fallback_reported = true;
         client.inject_fault(
@@ -334,6 +341,7 @@ int main(int argc, char** argv) {
       safe_target_speed = std::max(0.0, std::min(kMaxSafeSpeedMps, ai_cmd_speed));
       safe_target_steer = std::max(-kMaxSafeSteerRad, std::min(kMaxSafeSteerRad, ai_cmd_steer));
       clamped = true;
+      last_unsafe_ms = loop_start;
       if (!breach_reported) {
         breach_reported = true;
         std::ostringstream reason;
@@ -344,7 +352,7 @@ int main(int argc, char** argv) {
         client.inject_fault(FLIGHTREC_FAULT_ENVELOPE_BREACH, 3, "veh_ctrl",
                             reason.str(), true);
       }
-    } else {
+    } else if (loop_start - last_unsafe_ms >= kEpisodeEndMs) {
       breach_reported = false;
       fallback_reported = false;
     }

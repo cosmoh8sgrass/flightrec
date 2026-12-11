@@ -27,16 +27,17 @@ Paste each section into the Devpost field with the same name. Items in `⟨angle
 
 ---
 
+<!-- ABOUT THE PROJECT: paste everything from here to the END marker into Devpost's
+     "About the project" field as one block. It uses no tables, in case Devpost doesn't render them. -->
+
 ## Judging criteria at a glance
 
-| Criterion | Where to look |
-| :--- | :--- |
-| **Technological implementation** | A native resource manager (`flightrec/daemon/resmgr_qnx.cpp`) with typed `devctl`, kernel disconnect pulses and a timer watchdog; an unpatched upstream library cross-built for two QNX architectures with LZ4, Zstd and ARMv8 hardware CRC32; upstream's own test suite passing on the target; the recorder logs the priority it ran at for each client, and the QNX run fails unless it matches the sender's; CI on every push. |
-| **Design** | One command runs the whole demo without QNX (`./scripts/run_local_demo.sh`); one script verifies everything on QNX (`./scripts/verify_qnx_phase4.sh`). Recordings open in Foxglove and Lichtblick with a ready layout. Mission Control replays them in any browser, phone included. |
-| **Potential impact** | QNX runs in 275M+ vehicles and in QNX's own safety platform for robots that mixes safety and AI workloads. The EU AI Act and UN R157 ask for automatic event logs. MCAP is the ROS 2 default. See *Who needs it*. |
-| **Innovation & AI creativity** | The crashing process writes its own ASan report into the black box before it dies. The post-mortem resolves QNX's `module+offset` frames, quotes the faulting source line, checks the controller's real-time behaviour through the crash, and gives an LLM that evidence so it proposes the fix instead of guessing. An LLM also drives the vehicle live, inside a safety envelope it can't break. |
-| **Best Codelab** | Five hands-on steps, about 50 minutes. Our verify scripts run its QNX steps on QNX 8.0. It teaches two QNX-specific ASan requirements we found on the target (`-lasan -lubsan`, `on -ad`), plus `librcheck` and UBSan trap mode. |
-| **Best use of QNX technologies** | Message passing with priority inheritance, a resource manager, `_PULSE_CODE_DISCONNECT`, timer pulses, `ClockCycles()`, `SCHED_FIFO`, priority-inheriting mutexes, a `secpol` policy. See *QNX technologies we used*. |
+- **Technological implementation:** A native resource manager (`flightrec/daemon/resmgr_qnx.cpp`) with typed `devctl`, kernel disconnect pulses and a timer watchdog; an unpatched upstream library cross-built for two QNX architectures with LZ4, Zstd and ARMv8 hardware CRC32; upstream's own test suite passing on the target; the recorder logs the priority it ran at for each client, and the QNX run fails unless it matches the sender's; CI on every push.
+- **Design:** One command runs the whole demo without QNX (`./scripts/run_local_demo.sh`); one script verifies everything on QNX (`./scripts/verify_qnx_phase4.sh`). Recordings open in Foxglove and Lichtblick with a ready layout. Mission Control replays them in any browser, phone included.
+- **Potential impact:** QNX runs in 275M+ vehicles and in QNX's own safety platform for robots that mixes safety and AI workloads. The EU AI Act and UN R157 ask for automatic event logs. MCAP is the ROS 2 default. See *Who needs it*.
+- **Innovation & AI creativity:** The crashing process writes its own ASan report into the black box before it dies. The post-mortem resolves QNX's `module+offset` frames, quotes the faulting source line, checks the controller's real-time behaviour through the crash, and gives an LLM that evidence so it proposes the fix instead of guessing. An LLM also drives the vehicle live, inside a safety envelope it can't break.
+- **Best Codelab:** Five hands-on steps, about 50 minutes. Our verify scripts run its QNX steps on QNX 8.0. It teaches two QNX-specific ASan requirements we found on the target (`-lasan -lubsan`, `on -ad`), plus `librcheck` and UBSan trap mode.
+- **Best use of QNX technologies:** Message passing with priority inheritance, a resource manager, `_PULSE_CODE_DISCONNECT`, timer pulses, `ClockCycles()`, `SCHED_FIFO`, priority-inheriting mutexes, a `secpol` policy. See *QNX technologies we used*.
 
 ---
 
@@ -84,19 +85,17 @@ Robots and cars now put an AI model next to a safety controller. The AI proposes
 
 ## QNX technologies we used
 
-| QNX feature | What it does here |
-| :--- | :--- |
-| Resource manager (`resmgr_attach`, `iofunc`, custom OCB, `resmgr_msgread`, `SETIOV` replies) | `/dev/flightrec` is a file any process can `open()` and `write()` |
-| Typed `devctl()` (`__DIOT`/`__DIOF`/`__DIOTF`/`__DION`) | Register clients, schemas and channels, inject faults, seal snapshots, read stats |
-| `_PULSE_CODE_DISCONNECT` → `close_ocb` | Crash detection with no polling and no client cooperation |
-| Synchronous `MsgSend()` | The ASan report is in the recorder before the process aborts |
-| Message-driven priority inheritance and server boost | The recorder handles the controller's messages at the controller's priority, so a flood from the planner can't delay it. The recorder logs the priority it actually ran at for each client, and the QNX run fails unless it matches the sender's |
-| `SCHED_FIFO` and priority-inheriting mutexes | The controller runs at 24, disk I/O on a writer thread at 10, and the ring's mutex can't invert priorities |
-| Timer pulses (`timer_create` + `SIGEV_PULSE_INIT`) and `ClockCycles()` | A 100 ms watchdog and per-message cost measurement |
-| `on -ad` | Runs ASan binaries with ASLR off, which QNX's ASan runtime requires |
-| `librcheck` | Finds the same heap overflow with no sanitizer runtime |
-| `secpol` (`secpolcompile`, `secpol_verify`) | A reference least-privilege policy for the recorder and its clients |
-| `mkqnximage` for `x86_64` and `aarch64le` | The two QEMU targets everything is verified on |
+- **Resource manager (`resmgr_attach`, `iofunc`, custom OCB, `resmgr_msgread`, `SETIOV` replies):** `/dev/flightrec` is a file any process can `open()` and `write()`.
+- **Typed `devctl()` (`__DIOT`/`__DIOF`/`__DIOTF`/`__DION`):** Register clients, schemas and channels, inject faults, seal snapshots, read stats.
+- **`_PULSE_CODE_DISCONNECT` → `close_ocb`:** Crash detection with no polling and no client cooperation.
+- **Synchronous `MsgSend()`:** The ASan report is in the recorder before the process aborts.
+- **Message-driven priority inheritance and server boost:** The recorder handles the controller's messages at the controller's priority, so a flood from the planner can't delay it. The recorder logs the priority it actually ran at for each client, and the QNX run fails unless it matches the sender's.
+- **`SCHED_FIFO` and priority-inheriting mutexes:** The controller runs at 24, disk I/O on a writer thread at 10, and the ring's mutex can't invert priorities.
+- **Timer pulses (`timer_create` + `SIGEV_PULSE_INIT`) and `ClockCycles()`:** A 100 ms watchdog and per-message cost measurement.
+- **`on -ad`:** Runs ASan binaries with ASLR off, which QNX's ASan runtime requires.
+- **`librcheck`:** Finds the same heap overflow with no sanitizer runtime.
+- **`secpol` (`secpolcompile`, `secpol_verify`):** A reference least-privilege policy for the recorder and its clients.
+- **`mkqnximage` for `x86_64` and `aarch64le`:** The two QEMU targets everything is verified on.
 
 ## Who needs it
 
@@ -138,7 +137,9 @@ Robots and cars now put an AI model next to a safety controller. The AI proposes
 - **Real hardware:** run the same scenario on a QNX 8.0 board and compare the jitter with QEMU.
 - **Enforce the `secpol` policy at boot** instead of shipping it as a reference.
 
-## Built with
+<!-- END of "About the project". -->
+
+## Built with (Devpost's tag field, one tag at a time)
 
 `qnx` · `qnx-sdp-8.0` · `c++17` · `q++` · `cmake` · `mcap` · `lz4` · `zstd` · `addresssanitizer` · `ubsan` · `librcheck` · `qemu` · `python` · `foxglove` · `lichtblick` · `websocket` · `javascript` · `html` · `gemini` · `openai` · `anthropic` · `github-actions`
 

@@ -105,6 +105,14 @@
     .badge strong { color: var(--text); font-weight: 600; }
     .note { color: var(--muted); font-size: 0.8rem; margin-top: 8px; }
     .card.disabled-live button, .card.disabled-live input { opacity: 0.45; cursor: not-allowed; }
+    .code-pre {
+      margin: 0; background: #0d1421; border-left: 3px solid var(--slate); border-radius: 6px;
+      padding: 10px 0; font: 0.76rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+      overflow-x: auto; white-space: pre;
+    }
+    .code-pre span { display: block; padding: 0 14px; color: #c7d6ee; }
+    .code-pre span.hit { background: rgba(242,67,84,0.18); color: #ffd6da; box-shadow: inset 3px 0 0 var(--crimson); }
+    .code-pre .ln { color: var(--muted); user-select: none; }
     .san-pre {
       margin: 0; background: #0d1421; border-left: 3px solid var(--crimson);
       padding: 12px 14px; border-radius: 6px; color: #f3c6cb;
@@ -214,6 +222,10 @@
       <h2>AddressSanitizer Report Recovered from the Black Box (<code>/flightrec/logs</code>, FATAL)</h2>
       <div id="sanFacts" class="san-facts"></div>
       <pre id="sanExcerpt" class="san-pre"></pre>
+      <div id="sanCodeWrap" hidden>
+        <h2 id="sanCodeTitle" style="margin-top:14px;">Faulting code</h2>
+        <pre id="sanCode" class="code-pre"></pre>
+      </div>
     </div>
 
     <div class="card span-6">
@@ -531,8 +543,27 @@ function applyReport(r) {
       s.textContent = t;
       return s;
     }));
-    document.getElementById('sanExcerpt').textContent =
-      san.excerpt + (san.symbolize_hint ? `\n\n# symbolize on the host:\n$ ${san.symbolize_hint}` : '');
+    document.getElementById('sanExcerpt').textContent = san.excerpt +
+      (san.symbolized_by ? `\n\n# frames resolved on the host with ${san.symbolized_by}`
+        : san.symbolize_hint ? `\n\n# symbolize on the host:\n$ ${san.symbolize_hint}` : '');
+  }
+  const code = san && san.code;
+  document.getElementById('sanCodeWrap').hidden = !code;
+  if (code) {
+    document.getElementById('sanCodeTitle').textContent =
+      `Faulting code: ${code.file}:${code.line} in ${code.function}`;
+    const width = String(code.lines[code.lines.length - 1].n).length;
+    document.getElementById('sanCode').replaceChildren(...code.lines.map(ln => {
+      const row = document.createElement('span');
+      if (ln.n === code.line) row.className = 'hit';
+      const num = document.createElement('span');
+      num.className = 'ln';
+      num.style.display = 'inline';
+      num.style.padding = '0';
+      num.textContent = String(ln.n).padStart(width, ' ') + '  ';
+      row.append(num, ln.text);
+      return row;
+    }));
   }
 
   // Render Safety Mode color strip
@@ -616,6 +647,14 @@ document.getElementById('exportMdBtn').addEventListener('click', () => {
       '```text',
       s.excerpt,
       '```',
+      ...(s.code ? [
+        '',
+        `**Faulting code** (\`${s.code.file}:${s.code.line}\` in \`${s.code.function}\`):`,
+        '',
+        '```cpp',
+        ...s.code.lines.map(ln => `${ln.n === s.code.line ? '>' : ' '} ${ln.n} ${ln.text}`),
+        '```',
+      ] : []),
     ]),
   ].join('\n');
   const blob = new Blob([md], { type: 'text/markdown' });

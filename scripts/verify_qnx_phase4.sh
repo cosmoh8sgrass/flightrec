@@ -256,10 +256,24 @@ echo "[OK] Unified ASan -> _PULSE_CODE_DISCONNECT -> /dev/flightrec -> CRC32 -> 
 
 echo "=== ASan report recovered from the sealed crash snapshot ==="
 CRASH_LOCAL="$(ls "${LOCAL_ASAN_OUT}"/incident_*_crash_ai_planner.mcap | head -n 1)"
+# --binary-dir: the post-mortem resolves QNX's module+offset frames with
+# ntox86_64-addr2line and quotes the faulting line from this checkout.
 python3 "${REPO_ROOT}/host/ai_postmortem.py" "${CRASH_LOCAL}" --no-llm \
+  --binary-dir "${REPO_ROOT}/build-qnx-x86_64" \
   --json-out "${LOCAL_ASAN_OUT}/crash_report.json" \
   --md-out "${LOCAL_ASAN_OUT}/crash_report.md" > /dev/null
-sed -n '/AddressSanitizer Report Recovered/,/^```$/p' "${LOCAL_ASAN_OUT}/crash_report.md"
+sed -n '/AddressSanitizer Report Recovered/,/^```$/p;/Faulting code/,/^```$/p' "${LOCAL_ASAN_OUT}/crash_report.md"
+python3 - "${LOCAL_ASAN_OUT}/crash_report.json" <<'PYEOF'
+import json, sys
+rep = json.load(open(sys.argv[1]))["sanitizer_reports"][0]
+code = rep.get("code")
+if not code:
+    sys.exit("ERROR: the post-mortem did not resolve the QNX frames to source (see the warning above)")
+line = next(ln["text"] for ln in code["lines"] if ln["n"] == code["line"])
+print(f"[OK] {rep['symbolized_by']}: {code['file']}:{code['line']}: {line.strip()}")
+if "memcpy" not in line:
+    sys.exit("ERROR: the resolved faulting line is not the overflowing memcpy")
+PYEOF
 (cd "${REPO_ROOT}" && FLIGHTREC_TEST_DIR="${LOCAL_ASAN_OUT}" FLIGHTREC_EXPECT_ASAN=1 \
   python3 -m unittest host.tests.test_mcap_and_analyzer.TestQnxMcapAndPostmortem.test_09_crash_snapshot_carries_asan_report)
 # Frames are module+offset on the target; the host-side binary has -g, so the

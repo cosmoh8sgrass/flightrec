@@ -20,7 +20,7 @@ from pathlib import Path
 HOST_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HOST_DIR))
 
-from ai_postmortem import analyze_mcap, parse_sanitizer_report, render_markdown_report
+from ai_postmortem import analyze_mcap, attach_source, parse_sanitizer_report, render_markdown_report
 from llm_planner import AI_CMD_MAGIC, interpret_prompt, pack_ai_udp_cmd
 from foxglove_bridge import (
     FoxgloveBridgeServer,
@@ -315,6 +315,10 @@ SUMMARY: AddressSanitizer: heap-buffer-overflow (/data/var/tmp/libasan.so.8+0x28
             self.assertEqual(rep["symbolize"]["module"], "ai_planner_asan")
         else:
             self.assertIn("trigger_heap_overflow", rep["top_frame"])
+            # Linux frames carry file:line, so the faulting statement is quoted from the checkout.
+            self.assertEqual(rep["code"]["file"], "flightrec/sim/ai_planner.cpp")
+            fault = next(ln["text"] for ln in rep["code"]["lines"] if ln["n"] == rep["code"]["line"])
+            self.assertIn("memcpy", fault)
         self.assertGreaterEqual(rep["ms_before_disconnect"], 0.0)
 
         md = render_markdown_report(report)
@@ -490,6 +494,38 @@ class TestReaderAndAnalyzerOffline(unittest.TestCase):
         old = analyze_mcap(self._write(build_mcap([[_telemetry(0.0, 5.0, 5.0)]])), use_llm=False)
         self.assertIsNone(old["control_loop"])
         self.assertNotIn("Control Loop", render_markdown_report(old))
+
+
+    def test_19_faulting_code_is_quoted_only_from_the_checkout(self) -> None:
+        root = Path(tempfile.mkdtemp(prefix="src_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, True))
+        src = root / "flightrec" / "sim" / "ai_planner.cpp"
+        src.parent.mkdir(parents=True)
+        src.write_text("".join(f"line {i}\n" for i in range(1, 80)), encoding="utf-8")
+        (root / "build-x").mkdir()
+        (root / "build-x" / "ai_planner.cpp").write_text("decoy\n", encoding="utf-8")
+
+        rep = parse_sanitizer_report(TestQnxMcapAndPostmortem.LINUX_ASAN_REPORT, "x86_64")
+        assert rep is not None
+        attach_source(rep, root)
+        code = rep["code"]
+        self.assertEqual((code["file"], code["line"], code["function"]),
+                         ("flightrec/sim/ai_planner.cpp", 58, "trigger_heap_overflow"))
+        self.assertEqual([ln["n"] for ln in code["lines"]], list(range(52, 62)))
+        self.assertEqual(next(ln["text"] for ln in code["lines"] if ln["n"] == 58), "line 58")
+
+        # Any recorder client can write a fake report; it must not make the analyzer read
+        # files outside the checkout.
+        outside = Path(tempfile.mkdtemp(prefix="secret_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(outside, True))
+        (outside / "secret.cpp").write_text("password = hunter2\n", encoding="utf-8")
+        forged = TestQnxMcapAndPostmortem.LINUX_ASAN_REPORT.replace(
+            "/src/flightrec/sim/ai_planner.cpp:58", f"{outside / 'secret.cpp'}:1")
+        bad = parse_sanitizer_report(forged, "x86_64")
+        assert bad is not None
+        self.assertTrue(bad["top_location"]["file"].endswith("secret.cpp"), bad["top_location"])
+        attach_source(bad, root)
+        self.assertNotIn("code", bad)
 
 
 class TestBridgeOffline(unittest.TestCase):

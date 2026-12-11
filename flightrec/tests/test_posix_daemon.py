@@ -432,5 +432,41 @@ class PosixDaemonTests(unittest.TestCase):
                 self.assertTrue(line.startswith(b'{"type":"message"'), line)
 
 
+@unittest.skipUnless(BUILD_DIR and sys.platform.startswith("linux") and shutil.which("addr2line")
+                     and shutil.which("nm"), "needs a Linux build in FLIGHTREC_BUILD_DIR and binutils")
+class SymbolizeTests(unittest.TestCase):
+    def test_qnx_style_frames_resolve_to_the_faulting_source(self) -> None:
+        exe = Path(BUILD_DIR) / "ai_planner_asan"
+        if not exe.is_file():
+            self.skipTest("this build has no ai_planner_asan")
+        from ai_postmortem import attach_source, parse_sanitizer_report, symbolize_report
+
+        syms = run(["nm", "-C", "--defined-only", str(exe)]).stdout.splitlines()
+        addr = next(int(ln.split()[0], 16) for ln in syms if ln.endswith("trigger_heap_overflow(char const*)"))
+        # On QNX, ASan prints frames as module+offset; built from this binary's own offsets.
+        report = (
+            "==7==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x1 at pc 0x2 bp 0x3 sp 0x4\n"
+            "WRITE of size 21 at 0x1 thread T0\n"
+            "    #0 0x10 (/usr/lib/libasan.so.8+0x4a6b3)\n"
+            f"    #1 0x20 (/tmp/qnx_mcap/ai_planner_asan+{hex(addr + 0x10)})\n"
+            "0x1 is located 0 bytes to the right of 20-byte region [0x0,0x14)\n"
+            "allocated by thread T0 here:\n"
+            "    #0 0x30 (/usr/lib/libasan.so.8+0xe4d1)\n"
+            f"    #1 0x40 (/tmp/qnx_mcap/ai_planner_asan+{hex(addr + 0x8)})\n"
+        )
+        rep = parse_sanitizer_report(report, "x86_64")
+        assert rep is not None
+        self.assertEqual(rep["symbolize"]["lookup_offsets"], [hex(addr + 0xF), hex(addr + 0x7)])
+        self.assertIsNone(symbolize_report(rep, BUILD_DIR, "addr2line"))
+        self.assertRegex(rep["top_frame"], r"^trigger_heap_overflow at ai_planner\.cpp:\d+$")
+        self.assertRegex(rep["alloc_frame"], r"^trigger_heap_overflow at ai_planner\.cpp:\d+$")
+        self.assertEqual(rep["symbolized_by"], "addr2line on ai_planner_asan")
+        attach_source(rep, REPO)
+        self.assertEqual(rep["code"]["file"], "flightrec/sim/ai_planner.cpp")
+        self.assertEqual(rep["code"]["function"], "trigger_heap_overflow")
+
+        self.assertIn("not found", symbolize_report(dict(rep), self.id(), "addr2line"))
+
+
 if __name__ == "__main__":
     unittest.main()

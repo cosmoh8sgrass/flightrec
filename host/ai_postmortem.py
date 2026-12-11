@@ -19,6 +19,8 @@ import json
 import math
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -36,6 +38,10 @@ _SAN_REGION_RE = re.compile(
 _SAN_SYM_FRAME_RE = re.compile(r"^\s*#(\d+) 0x[0-9a-fA-F]+ in (.+?) (\S+?):(\d+)(?::\d+)?\s*$")
 _SAN_RAW_FRAME_RE = re.compile(r"^\s*#(\d+) 0x[0-9a-fA-F]+\s+(?:in (\S+) )?\(([^)+]+)\+(0x[0-9a-fA-F]+)\)")
 _RUNTIME_MODULE_HINTS = ("libasan", "libubsan", "libc.so", "libc++", "libstdc++", "ld-linux", "libgcc")
+# addr2line -Cfp output: "trigger_heap_overflow(char const*) at /src/ai_planner.cpp:64 (discriminator 1)"
+_ADDR2LINE_RE = re.compile(r"^(?P<func>.+?) at (?P<file>\S+?):(?P<line>\d+)(?: \(discriminator \d+\))?$")
+REPO_ROOT = Path(__file__).resolve().parents[1]
+_SKIP_SOURCE_DIRS = {".git", "third_party", "recordings", "node_modules", "__pycache__"}
 
 
 def _num(value: Any, default: float = 0.0) -> float:
@@ -84,12 +90,33 @@ def _parse_frames(section: str) -> List[Dict[str, Any]]:
     return frames
 
 
+def _short_function(name: str) -> str:
+    """'(anonymous namespace)::trigger_heap_overflow(char const*)' -> 'trigger_heap_overflow',
+    the name GCC's ASan symbolizer prints on Linux."""
+    name = name.replace("(anonymous namespace)::", "")
+    depth = 0
+    for i in range(len(name) - 1, -1, -1):
+        if name[i] == ")":
+            depth += 1
+        elif name[i] == "(":
+            depth -= 1
+            if depth == 0:
+                return name[:i] if i > 0 else name
+    return name
+
+
 def _frame_str(frame: Optional[Dict[str, Any]]) -> Optional[str]:
     if frame is None:
         return None
     if "file" in frame:
-        return f"{frame['function']} at {os.path.basename(frame['file'])}:{frame['line']}"
+        return f"{_short_function(frame['function'])} at {os.path.basename(frame['file'])}:{frame['line']}"
     return f"{os.path.basename(frame['module'])}+{frame['offset']}"
+
+
+def _location(frame: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if frame is None or "file" not in frame:
+        return None
+    return {"function": _short_function(frame["function"]), "file": frame["file"], "line": frame["line"]}
 
 
 def parse_sanitizer_report(text: str, arch: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -119,16 +146,118 @@ def parse_sanitizer_report(text: str, arch: Optional[str] = None) -> Optional[Di
         "alloc_frame": _frame_str(alloc_frames[0] if alloc_frames else None),
         "user_frames": [_frame_str(f) for f in access_frames[:6]],
         "excerpt": "\n".join(excerpt_lines[:16]),
+        "top_location": _location(access_frames[0] if access_frames else None),
+        "alloc_location": _location(alloc_frames[0] if alloc_frames else None),
     }
 
-    unresolved = [f for f in access_frames[:1] + alloc_frames[:1] if "file" not in f]
-    if unresolved:
-        module = os.path.basename(unresolved[0]["module"])
-        offsets = [f["offset"] for f in unresolved if os.path.basename(f["module"]) == module]
+    roles = [(role, frames[0]) for role, frames in (("top", access_frames), ("alloc", alloc_frames))
+             if frames and "file" not in frames[0]]
+    if roles:
+        module = os.path.basename(roles[0][1]["module"])
+        roles = [(role, f) for role, f in roles if os.path.basename(f["module"]) == module]
+        offsets = [f["offset"] for _, f in roles]
         tool = {"x86_64": "ntox86_64-addr2line", "aarch64le": "ntoaarch64-addr2line"}.get(arch or "", "addr2line")
-        result["symbolize"] = {"tool": tool, "module": module, "offsets": offsets}
+        result["symbolize"] = {
+            "tool": tool,
+            "module": module,
+            "offsets": offsets,
+            "roles": [role for role, _ in roles],
+            # Every frame but #0 holds a return address, which addr2line maps to the line
+            # after the call; one byte back is the call itself (what ASan's symbolizer does).
+            "lookup_offsets": [hex(int(f["offset"], 16) - (1 if f["index"] > 0 else 0)) for _, f in roles],
+        }
         result["symbolize_hint"] = f"{tool} -Cfpe {module} {' '.join(offsets)}"
     return result
+
+
+def symbolize_report(rep: Dict[str, Any], binary_dir: str | Path, tool: Optional[str] = None) -> Optional[str]:
+    """Resolves a report's module+offset frames (QNX) with addr2line and the host-side
+    -g build of the crashed binary. Returns why it could not, or None on success."""
+    sym = rep.get("symbolize")
+    if not sym:
+        return None
+    tool = tool or sym["tool"]
+    exe = shutil.which(tool)
+    if exe is None:
+        return f"{tool} not found on PATH"
+    binary = Path(binary_dir) / sym["module"]
+    if not binary.is_file():
+        return f"{binary} not found"
+    try:
+        out = subprocess.run(
+            [exe, "-Cfpe", str(binary), *sym["lookup_offsets"]],
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"{tool} failed: {exc}"
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip() and not ln.lstrip().startswith("(inlined by)")]
+    resolved = 0
+    for role, line in zip(sym["roles"], lines):
+        m = _ADDR2LINE_RE.match(line)
+        if not m:
+            continue
+        frame = {"function": m["func"], "file": m["file"], "line": int(m["line"])}
+        rep[f"{role}_frame" if role == "alloc" else "top_frame"] = _frame_str(frame)
+        rep[f"{role}_location"] = _location(frame)
+        resolved += 1
+    if not resolved:
+        return f"{tool} could not resolve {' '.join(sym['lookup_offsets'])} in {binary}"
+    rep["symbolized_by"] = f"{os.path.basename(tool)} on {binary.name}"
+    return None
+
+
+def _find_source(reported: str, source_root: Path) -> Optional[Path]:
+    """The checkout's copy of a file named in a sanitizer report. Only files inside
+    source_root are ever read: the report text comes from a client of the recorder."""
+    root = source_root.resolve()
+    direct = Path(reported)
+    if direct.is_absolute() and direct.is_file():
+        try:
+            direct.resolve().relative_to(root)
+            return direct.resolve()
+        except ValueError:
+            pass
+    name = os.path.basename(reported)
+    want = [p for p in Path(reported).parts if p not in ("/", "..", ".")]
+    best: Optional[Path] = None
+    best_score = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_SOURCE_DIRS and not d.startswith("build")]
+        if name not in filenames:
+            continue
+        cand = Path(dirpath) / name
+        parts = cand.relative_to(root).parts
+        score = 0  # how many trailing path components match the reported path
+        while score < min(len(parts), len(want)) and parts[-1 - score] == want[-1 - score]:
+            score += 1
+        if score > best_score:
+            best, best_score = cand, score
+    return best
+
+
+def attach_source(rep: Dict[str, Any], source_root: str | Path = REPO_ROOT) -> None:
+    """Adds the lines around the faulting frame from the checkout, as rep['code']."""
+    loc = rep.get("top_location")
+    if not loc:
+        return
+    root = Path(source_root)
+    path = _find_source(loc["file"], root)
+    if path is None:
+        return
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return
+    n = loc["line"]
+    if not 1 <= n <= len(text):
+        return
+    lo, hi = max(1, n - 6), min(len(text), n + 3)
+    rep["code"] = {
+        "file": path.relative_to(root.resolve()).as_posix(),
+        "line": n,
+        "function": loc["function"],
+        "lines": [{"n": i, "text": text[i - 1]} for i in range(lo, hi + 1)],
+    }
 
 
 _NARRATIVE_SYSTEM = (
@@ -141,7 +270,9 @@ _NARRATIVE_SYSTEM = (
     "its worst wake-up jitter and logging cost after the crash and its missed periods. "
     "If sanitizer_evidence is present, it is the crashed process's own AddressSanitizer "
     "report recovered from the black box: name the memory-error class, the faulting "
-    "function/line (or module+offset), and the code fix it points to. "
+    "function/line (or module+offset), and the code fix it points to. If it carries a "
+    "'code' excerpt from the checkout, quote the faulting line and propose the smallest "
+    "change to it that removes the bug. "
     "If mcap_integrity shows CRC errors or skipped chunks, say the evidence is incomplete."
 )
 
@@ -207,7 +338,13 @@ def control_loop_stats(
     return stats
 
 
-def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
+def analyze_mcap(
+    mcap_path: str | Path,
+    use_llm: bool = True,
+    binary_dir: Optional[str | Path] = None,
+    addr2line: Optional[str] = None,
+    source_root: Optional[str | Path] = REPO_ROOT,
+) -> Dict[str, Any]:
     parsed: ParsedMcap = read_mcap_file(mcap_path)
     topic_by_cid = {cid: ch.topic for cid, ch in parsed.channels.items()}
 
@@ -328,6 +465,12 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
         rep = parse_sanitizer_report(text, arch)
         if rep is None:
             continue
+        if binary_dir is not None and rep.get("symbolize"):
+            why = symbolize_report(rep, binary_dir, addr2line)
+            if why:
+                print(f"[ai_postmortem] could not symbolize the ASan frames: {why}", file=sys.stderr)
+        if source_root is not None:
+            attach_source(rep, source_root)
         rep["source"] = lg.get("name")
         rep["_rel_s"] = lg["_rel_s"]
         if crash_ns is not None and crash_ns >= lg_ns:
@@ -364,7 +507,11 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
         if rep.get("ms_before_disconnect") is not None:
             line += f"; recorded {rep['ms_before_disconnect']:.1f} ms before the kernel disconnect"
         line += "."
-        if rep.get("symbolize_hint"):
+        code = rep.get("code")
+        if code:
+            fault_line = next((ln["text"].strip() for ln in code["lines"] if ln["n"] == code["line"]), "")
+            line += f" The faulting line is {code['file']}:{code['line']}: `{fault_line}`."
+        elif rep.get("symbolize_hint") and not rep.get("symbolized_by"):
             line += f" Resolve the frames with `{rep['symbolize_hint']}`."
         root_causes.append(line)
     if has_kernel_crash:
@@ -625,10 +772,19 @@ def render_markdown_report(report: Dict[str, Any]) -> str:
         ]
         if rep.get("ms_before_disconnect") is not None:
             lines.append(f"- **Recorded:** {rep['ms_before_disconnect']:.1f} ms before the kernel disconnect")
-        if rep.get("symbolize_hint"):
+        if rep.get("symbolized_by"):
+            lines.append(f"- **Symbolized with:** {rep['symbolized_by']}")
+        elif rep.get("symbolize_hint"):
             lines.append(f"- **Symbolize on the host:** `{rep['symbolize_hint']}`")
         fence = "````" if "```" in rep["excerpt"] else "```"
         lines += ["", f"{fence}text", rep["excerpt"], fence]
+        code = rep.get("code")
+        if code:
+            body = "\n".join(
+                f"{'>' if ln['n'] == code['line'] else ' '} {ln['n']:4d}  {ln['text']}" for ln in code["lines"]
+            )
+            cfence = "````" if "```" in body else "```"
+            lines += ["", f"**Faulting code** (`{code['file']}`, in `{code['function']}`):", "", f"{cfence}cpp", body, cfence]
 
     lines += ["", "## Safety Mode Transitions", "", "| t (s) | From | To | Actual Speed (m/s) | AI Cmd (m/s) |", "| :--- | :--- | :--- | :--- | :--- |"]
     for tr in report["mode_transitions"]:
@@ -655,6 +811,17 @@ def main() -> int:
     parser.add_argument("--md-out", help="Write Markdown report to this path")
     parser.add_argument("--no-llm", action="store_true", help="Disable optional external LLM enrichment")
     parser.add_argument(
+        "--binary-dir",
+        help="Host-side -g build of the crashed binaries (e.g. build-qnx-x86_64): resolves QNX's "
+        "module+offset ASan frames with the target's addr2line",
+    )
+    parser.add_argument("--addr2line", help="addr2line to use instead of the one for the recording's arch")
+    parser.add_argument(
+        "--source-root",
+        default=str(REPO_ROOT),
+        help="Checkout to quote the faulting source lines from (default: this repository)",
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         help="Exit with status 3 unless the verdict is SAFE_CONTAINED or NOMINAL (for CI and scripts)",
@@ -666,7 +833,13 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     try:
-        report = analyze_mcap(args.mcap, use_llm=not args.no_llm)
+        report = analyze_mcap(
+            args.mcap,
+            use_llm=not args.no_llm,
+            binary_dir=args.binary_dir,
+            addr2line=args.addr2line,
+            source_root=args.source_root,
+        )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"[ai_postmortem] {exc}", file=sys.stderr)
         return 1

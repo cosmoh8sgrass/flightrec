@@ -583,6 +583,24 @@ def analyze_mcap(
                 f"{bb['unrecorded_ticks']} control ticks ({bb['unrecorded_ticks'] * 0.05:.1f} s) were not recorded, "
                 f"so this evidence has a hole."
             )
+    # Written by `qnx_mcap_info --recover`, which rebuilds a file the recorder never closed.
+    recovery = next((m.metadata for m in parsed.metadata if m.name == "flightrec_recovery"), None)
+    recovery_damaged = False
+    if recovery is not None:
+        dropped = int(_num(recovery.get("chunks_dropped_crc")) or 0)
+        orphaned = int(_num(recovery.get("messages_orphaned")) or 0)
+        lost_tail = int(_num(recovery.get("lost_tail_bytes")) or 0)
+        recovery_damaged = dropped > 0 or orphaned > 0
+        line = (
+            f"This file was rebuilt by qnx_mcap_info --recover from '{recovery.get('source_file', '?')}'"
+        )
+        if recovery.get("source_had_footer") == "false":
+            line += (", which the recorder never closed (it was killed or lost power). It ends when the "
+                     "recorder stopped, which may be before the incident did")
+        line += f". Lost in recovery: {lost_tail} bytes of a half-written chunk"
+        if recovery_damaged:
+            line += f", {dropped} chunk(s) that failed CRC and {orphaned} message(s) whose channel was in one"
+        root_causes.append(line + ".")
     if not root_causes:
         root_causes.append("Nominal operation recorded; no safety-envelope violations or process crashes detected.")
 
@@ -594,6 +612,8 @@ def analyze_mcap(
         and not parsed.parse_errors
         and parsed.data_crc_ok is not False
         and parsed.summary_crc_ok is not False
+        # A rebuilt file passes every CRC; what recovery had to drop is recorded inside it.
+        and not recovery_damaged
     )
     verdict = "SAFE_CONTAINED"
     if peak_actual_speed > 14.5:
@@ -624,6 +644,7 @@ def analyze_mcap(
             "chunks_verified": parsed.chunks_verified,
             "crc_errors": parsed.crc_errors,
             "chunks_skipped": parsed.chunks_skipped,
+            "recovered_from_unclosed_file": bool(recovery and recovery.get("source_had_footer") == "false"),
         },
         "sanitizer_evidence": [
             {k: v for k, v in rep.items() if k != "_rel_s"} for rep in sanitizer_reports
@@ -686,6 +707,7 @@ def analyze_mcap(
             "summary_crc_ok": parsed.summary_crc_ok,
             "truncated_at": parsed.truncated_at,
             "parse_errors": parsed.parse_errors,
+            "recovered": recovery,
             "compression_codecs": parsed.compression_codecs,
             "compression_ratio": comp_ratio,
             "schemas_count": len(parsed.schemas),
@@ -767,6 +789,17 @@ def render_markdown_report(report: Dict[str, Any]) -> str:
         *(
             [f"- **Truncated:** the file ends inside a record at byte {integ['truncated_at']}"]
             if integ.get("truncated_at") is not None
+            else []
+        ),
+        *(
+            [
+                f"- **Recovered:** rebuilt by `qnx_mcap_info --recover` from "
+                f"`{_md_cell(str(integ['recovered'].get('source_file', '?')))}` "
+                f"(source had a Footer: {integ['recovered'].get('source_had_footer', '?')}; lost "
+                f"{integ['recovered'].get('lost_tail_bytes', '?')} bytes at its end, "
+                f"{integ['recovered'].get('chunks_dropped_crc', '?')} chunks that failed CRC)"
+            ]
+            if integ.get("recovered")
             else []
         ),
         "",

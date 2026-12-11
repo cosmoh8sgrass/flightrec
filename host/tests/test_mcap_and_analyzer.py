@@ -359,7 +359,7 @@ def _msg_rec(channel_id: int, seq: int, t_ns: int, payload: dict) -> bytes:
 
 def build_mcap(
     chunks: list, corrupt_chunk: int = -1, crc_chunks: bool = True, truncate_tail: int = 0,
-    data_crc_xor: int = 0, summary_crc_xor: int = 0,
+    data_crc_xor: int = 0, summary_crc_xor: int = 0, metadata: dict | None = None,
 ) -> bytes:
     """chunks: list of lists of (topic, t_ns, payload). Channel ids follow topic order of first use.
 
@@ -383,6 +383,9 @@ def build_mcap(
         times = [t_ns for _, t_ns, _ in chunk] or [0]
         body = struct.pack("<QQQI", min(times), max(times), len(records), crc) + _s("") + struct.pack("<Q", len(records)) + records
         out += _rec(0x06, body)
+    for name, kv in (metadata or {}).items():
+        entries = b"".join(_s(k) + _s(v) for k, v in kv.items())
+        out += _rec(0x0C, _s(name) + struct.pack("<I", len(entries)) + entries)
     out += _rec(0x0F, struct.pack("<I", (zlib.crc32(bytes(out)) ^ data_crc_xor) & 0xFFFFFFFF))
     summary_start = len(out)
     out += _rec(0x0B, struct.pack("<QHIIIIQQ", seq, 1, len(topics), 0, 0, len(chunks), 0, 0) + struct.pack("<I", 0))
@@ -531,6 +534,25 @@ class TestReaderAndAnalyzerOffline(unittest.TestCase):
         self.assertIn("| Black Box Outages | 1, with 42 ticks (2.1 s) not recorded |",
                       render_markdown_report(report))
 
+
+    def test_22_recovered_file_says_so_and_damage_in_recovery_is_a_warning(self) -> None:
+        recovery = {"source_file": "flightrec_live_1.mcap", "source_had_footer": "false",
+                    "lost_tail_bytes": "812", "chunks_dropped_crc": "0", "messages_orphaned": "0"}
+        chunk = [[_telemetry(0.0, 5.0, 5.0), _telemetry(0.1, 5.0, 5.0)]]
+        report = analyze_mcap(self._write(build_mcap(chunk, metadata={"flightrec_recovery": recovery})),
+                              use_llm=False)
+        self.assertTrue(report["integrity"]["ok"])
+        self.assertEqual(report["integrity"]["recovered"]["source_file"], "flightrec_live_1.mcap")
+        self.assertEqual(report["verdict"], "NOMINAL")
+        self.assertIn("which the recorder never closed", report["executive_summary"])
+        self.assertIn("- **Recovered:** rebuilt by `qnx_mcap_info --recover` from `flightrec_live_1.mcap`",
+                      render_markdown_report(report))
+
+        recovery.update(chunks_dropped_crc="1")
+        report = analyze_mcap(self._write(build_mcap(chunk, metadata={"flightrec_recovery": recovery})),
+                              use_llm=False)
+        self.assertFalse(report["integrity"]["ok"])
+        self.assertEqual(report["verdict"], "RECORDING_INTEGRITY_WARNING")
 
     def test_19_faulting_code_is_quoted_only_from_the_checkout(self) -> None:
         root = Path(tempfile.mkdtemp(prefix="src_"))

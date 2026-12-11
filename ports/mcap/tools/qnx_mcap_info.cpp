@@ -3,8 +3,12 @@
 // with zero Python or host dependencies.
 
 #define MCAP_IMPLEMENTATION
-#include <mcap/crc32.hpp>
 #include <mcap/reader.hpp>
+// Also brings in mcap/crc32.hpp, through writer.inl. That header has no include guard,
+// so including it here as well would define everything in it twice.
+#include <mcap/writer.hpp>
+
+#include <unistd.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -12,12 +16,18 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace {
 
-const char* const kUsage = " [--verify-crc] [--topic <name>] <file.mcap>\n";
+void print_usage(std::ostream& os, const char* prog) {
+  os << "Usage: " << prog << " [--verify-crc] [--topic <name>] <file.mcap>\n"
+     << "       " << prog << " --recover <out.mcap> <damaged.mcap>\n";
+}
 
 // Value of a top-level string field in a flat JSON object, unescaped. Enough for
 // foxglove.Log payloads; avoids pulling a JSON library onto the target.
@@ -97,6 +107,308 @@ uint64_t check_section_crc(mcap::IReadable& src, const char* label, uint64_t beg
   return 0;
 }
 
+// Decompresses a chunk and checks the CRC its writer stored over the uncompressed records.
+class ChunkChecker {
+ public:
+  enum class Result { kVerified, kNoCrc, kBad };
+
+  // On kBad, *error is a one-line reason.
+  Result check(const mcap::Chunk& chunk, std::string* error) {
+    const std::byte* raw_bytes = nullptr;
+    uint64_t raw_len = 0;
+    if (chunk.compression.empty() || chunk.compression == "none") {
+      raw_bytes = chunk.records;
+      raw_len = chunk.compressedSize;
+    } else if (chunk.compression == "lz4") {
+#ifndef MCAP_COMPRESSION_NO_LZ4
+      auto st = lz4_.decompressAll(chunk.records, chunk.compressedSize, chunk.uncompressedSize,
+                                   &buf_);
+      if (!st.ok()) {
+        *error = "[CRC/LZ4 ERROR] " + st.message;
+        return Result::kBad;
+      }
+      raw_bytes = buf_.data();
+      raw_len = buf_.size();
+#else
+      *error = "[CRC/LZ4 ERROR] Binary built without LZ4 support";
+      return Result::kBad;
+#endif
+    } else if (chunk.compression == "zstd") {
+#ifndef MCAP_COMPRESSION_NO_ZSTD
+      auto st = mcap::ZStdReader::DecompressAll(chunk.records, chunk.compressedSize,
+                                                chunk.uncompressedSize, &buf_);
+      if (!st.ok()) {
+        *error = "[CRC/ZSTD ERROR] " + st.message;
+        return Result::kBad;
+      }
+      raw_bytes = buf_.data();
+      raw_len = buf_.size();
+#else
+      *error = "[CRC/ZSTD ERROR] Binary built without Zstd support";
+      return Result::kBad;
+#endif
+    } else {
+      *error = "[CRC ERROR] Unknown compression: " + chunk.compression;
+      return Result::kBad;
+    }
+
+    // A CRC of 0 means the writer did not compute one: nothing was checked.
+    if (chunk.uncompressedCrc == 0) return Result::kNoCrc;
+    const uint32_t calc = mcap::internal::crc32Final(
+        mcap::internal::crc32Update(mcap::internal::CRC32_INIT, raw_bytes, raw_len));
+    if (calc != chunk.uncompressedCrc) {
+      std::ostringstream os;
+      os << "[CRC MISMATCH] expected=0x" << std::hex << chunk.uncompressedCrc << " actual=0x"
+         << calc;
+      *error = os.str();
+      return Result::kBad;
+    }
+    return Result::kVerified;
+  }
+
+ private:
+#ifndef MCAP_COMPRESSION_NO_LZ4
+  mcap::LZ4Reader lz4_;
+#endif
+  mcap::ByteArray buf_;
+};
+
+// The compression of the first chunk, or "" if there is none.
+std::string first_chunk_compression(mcap::IReadable& src) {
+  std::string found;
+  bool done = false;
+  mcap::TypedRecordReader tr(src, 8);
+  tr.onChunk = [&](const mcap::Chunk& chunk, mcap::ByteOffset) {
+    found = chunk.compression;
+    done = true;
+  };
+  while (!done && tr.next()) {
+  }
+  return found;
+}
+
+// Rewrites what is intact in a recording into a new, indexed MCAP file. A recorder that is
+// killed or loses power leaves its live file without the DataEnd, summary and Footer
+// records, and possibly with a half-written last chunk. Every complete chunk was fsync'd
+// when written, so its messages can be kept; a chunk that fails its CRC is dropped whole.
+// The output says what was done in a "flightrec_recovery" metadata record.
+int recover(const std::string& in_path, const std::string& out_path) {
+  const std::string tmp_path = out_path + ".partial";
+  for (const std::string& p : {out_path, tmp_path}) {
+    if (::access(p.c_str(), F_OK) == 0) {
+      std::cerr << "[qnx_mcap_info] " << p << " already exists; not overwriting it\n";
+      return 2;
+    }
+  }
+
+  mcap::McapReader reader;
+  auto st = reader.open(in_path);
+  if (!st.ok()) {
+    std::cerr << "[qnx_mcap_info] Failed to open " << in_path << ": " << st.message << "\n";
+    return EXIT_FAILURE;
+  }
+  mcap::IReadable& src = *reader.dataSource();
+  const uint64_t file_size = src.size();
+
+  const std::string in_compression = first_chunk_compression(src);
+  mcap::Compression out_compression = mcap::Compression::None;
+  std::string out_compression_name = "uncompressed";
+#ifndef MCAP_COMPRESSION_NO_LZ4
+  if (in_compression == "lz4") {
+    out_compression = mcap::Compression::Lz4;
+    out_compression_name = "lz4";
+  }
+#endif
+#ifndef MCAP_COMPRESSION_NO_ZSTD
+  if (in_compression == "zstd") {
+    out_compression = mcap::Compression::Zstd;
+    out_compression_name = "zstd";
+  }
+#endif
+
+  mcap::McapWriter writer;
+  bool writer_open = false;
+  std::string fatal;
+  std::string profile;
+  std::string library;
+  auto open_writer = [&]() {
+    if (writer_open || !fatal.empty()) return writer_open;
+    mcap::McapWriterOptions opts(profile);
+    opts.library = "qnx_mcap_info --recover" + (library.empty() ? "" : " (" + library + ")");
+    opts.compression = out_compression;
+    auto s = writer.open(tmp_path, opts);
+    if (!s.ok()) {
+      fatal = "cannot create " + tmp_path + ": " + s.message;
+      return false;
+    }
+    writer_open = true;
+    return true;
+  };
+
+  std::unordered_map<mcap::SchemaId, mcap::SchemaId> schema_ids;
+  std::unordered_map<mcap::ChannelId, mcap::ChannelId> channel_ids;
+  ChunkChecker checker;
+  std::optional<mcap::ByteOffset> bad_chunk;
+  uint64_t chunks_kept = 0, chunks_without_crc = 0, chunks_dropped = 0;
+  uint64_t messages = 0, orphaned = 0, metadata = 0, attachments = 0;
+  bool footer_seen = false;
+
+  mcap::TypedRecordReader tr(src, 8);
+  // Records inside a chunk report the chunk's file offset plus their offset within it.
+  auto in_bad_chunk = [&](mcap::ByteOffset offset, std::optional<mcap::ByteOffset> in_chunk) {
+    return in_chunk.has_value() && bad_chunk.has_value() && offset == *bad_chunk;
+  };
+  tr.onHeader = [&](const mcap::Header& h, mcap::ByteOffset) {
+    profile = h.profile;
+    library = h.library;
+  };
+  tr.onFooter = [&](const mcap::Footer&, mcap::ByteOffset) { footer_seen = true; };
+  tr.onChunk = [&](const mcap::Chunk& chunk, mcap::ByteOffset offset) {
+    std::string why;
+    switch (checker.check(chunk, &why)) {
+      case ChunkChecker::Result::kBad:
+        ++chunks_dropped;
+        bad_chunk = offset;
+        std::cout << "  Dropped chunk at byte " << offset << ": " << why << "\n";
+        break;
+      case ChunkChecker::Result::kNoCrc:
+        ++chunks_without_crc;
+        ++chunks_kept;
+        break;
+      case ChunkChecker::Result::kVerified:
+        ++chunks_kept;
+        break;
+    }
+  };
+  tr.onSchema = [&](const mcap::SchemaPtr schema, mcap::ByteOffset offset,
+                    std::optional<mcap::ByteOffset> in_chunk) {
+    if (in_bad_chunk(offset, in_chunk) || schema_ids.count(schema->id) || !open_writer()) return;
+    mcap::Schema copy(schema->name, schema->encoding, schema->data);
+    writer.addSchema(copy);
+    schema_ids[schema->id] = copy.id;
+  };
+  tr.onChannel = [&](const mcap::ChannelPtr channel, mcap::ByteOffset offset,
+                     std::optional<mcap::ByteOffset> in_chunk) {
+    if (in_bad_chunk(offset, in_chunk) || channel_ids.count(channel->id) || !open_writer()) return;
+    mcap::SchemaId schema_id = 0;
+    if (channel->schemaId != 0) {
+      auto it = schema_ids.find(channel->schemaId);
+      if (it == schema_ids.end()) return;  // its schema was in a dropped chunk
+      schema_id = it->second;
+    }
+    mcap::Channel copy(channel->topic, channel->messageEncoding, schema_id, channel->metadata);
+    writer.addChannel(copy);
+    channel_ids[channel->id] = copy.id;
+  };
+  tr.onMessage = [&](const mcap::Message& message, mcap::ByteOffset offset,
+                     std::optional<mcap::ByteOffset> in_chunk) {
+    if (in_bad_chunk(offset, in_chunk) || !open_writer()) return;
+    auto it = channel_ids.find(message.channelId);
+    if (it == channel_ids.end()) {
+      ++orphaned;
+      return;
+    }
+    mcap::Message copy = message;
+    copy.channelId = it->second;
+    auto s = writer.write(copy);
+    if (!s.ok()) {
+      fatal = "writing a message failed: " + s.message;
+      return;
+    }
+    ++messages;
+  };
+  tr.onMetadata = [&](const mcap::Metadata& md, mcap::ByteOffset) {
+    if (!open_writer()) return;
+    auto s = writer.write(md);
+    if (!s.ok()) {
+      fatal = "writing metadata failed: " + s.message;
+      return;
+    }
+    ++metadata;
+  };
+  tr.onAttachment = [&](const mcap::Attachment& att, mcap::ByteOffset) {
+    if (!open_writer()) return;
+    mcap::Attachment copy = att;
+    auto s = writer.write(copy);
+    if (!s.ok()) {
+      fatal = "writing an attachment failed: " + s.message;
+      return;
+    }
+    ++attachments;
+  };
+
+  // End of the last record read whole. The walk stops at a half-written record without
+  // moving past it, so everything from here to the end of the file is that record.
+  uint64_t complete_end = 8;
+  while (fatal.empty() && tr.next()) {
+    complete_end = std::max<uint64_t>(complete_end, std::min<uint64_t>(tr.offset(), file_size));
+  }
+  const uint64_t lost_tail = footer_seen ? 0 : file_size - complete_end;
+  const std::string stop_reason = tr.status().ok() ? "end of file" : tr.status().message;
+
+  if (fatal.empty() && !open_writer()) {
+    fatal = "nothing to recover";
+  }
+  if (!fatal.empty()) {
+    if (writer_open) writer.close();
+    std::remove(tmp_path.c_str());
+    std::cerr << "[qnx_mcap_info] Recovery failed: " << fatal << "\n";
+    return EXIT_FAILURE;
+  }
+
+  const std::string source_name = in_path.substr(in_path.find_last_of('/') + 1);
+  mcap::Metadata provenance;
+  provenance.name = "flightrec_recovery";
+  provenance.metadata = {
+      {"source_file", source_name},
+      {"source_bytes", std::to_string(file_size)},
+      {"source_had_footer", footer_seen ? "true" : "false"},
+      {"lost_tail_bytes", std::to_string(lost_tail)},
+      {"chunks_kept", std::to_string(chunks_kept)},
+      {"chunks_without_crc", std::to_string(chunks_without_crc)},
+      {"chunks_dropped_crc", std::to_string(chunks_dropped)},
+      {"messages_recovered", std::to_string(messages)},
+      {"messages_orphaned", std::to_string(orphaned)},
+      {"stopped_because", stop_reason},
+  };
+  auto ps = writer.write(provenance);
+  writer.close();
+  if (!ps.ok()) {
+    std::remove(tmp_path.c_str());
+    std::cerr << "[qnx_mcap_info] Recovery failed: writing metadata: " << ps.message << "\n";
+    return EXIT_FAILURE;
+  }
+
+  // The writer does not report failed writes (e.g. a full disk): read the result back.
+  mcap::McapReader check;
+  bool readable = check.open(tmp_path).ok() &&
+                  check.readSummary(mcap::ReadSummaryMethod::NoFallbackScan).ok() &&
+                  check.statistics().has_value() && check.statistics()->messageCount == messages;
+  check.close();
+  if (!readable || std::rename(tmp_path.c_str(), out_path.c_str()) != 0) {
+    std::remove(tmp_path.c_str());
+    std::cerr << "[qnx_mcap_info] Recovery failed: " << out_path
+              << " could not be written and read back\n";
+    return EXIT_FAILURE;
+  }
+
+  std::cout << "=== qnx_mcap_info --recover ===\n"
+            << "Input        : " << in_path << " (" << file_size << " bytes, "
+            << (footer_seen ? "complete: it has a Footer" : "no Footer: the writer never closed it")
+            << ")\n"
+            << "Kept         : " << messages << " messages in " << chunks_kept << " chunks";
+  if (chunks_without_crc > 0) std::cout << " (" << chunks_without_crc << " without a CRC)";
+  std::cout << ", " << channel_ids.size() << " channels, " << metadata << " metadata, "
+            << attachments << " attachments\n"
+            << "Lost         : " << chunks_dropped << " chunks that failed CRC, " << orphaned
+            << " messages whose channel was in a dropped chunk, " << lost_tail
+            << " bytes of a half-written record at the end\n"
+            << "Output       : " << out_path << " (" << out_compression_name
+            << " chunks, indexed, with a flightrec_recovery metadata record)\n"
+            << "Check it     : qnx_mcap_info --verify-crc " << out_path << "\n";
+  return EXIT_SUCCESS;
+}
+
 const char* log_level_name(const std::string& level) {
   static const char* const kNames[] = {"UNKNOWN", "DEBUG", "INFO", "WARNING", "ERROR", "FATAL"};
   int n = std::atoi(level.c_str());
@@ -155,6 +467,7 @@ int main(int argc, char** argv) {
   bool verify_crc = false;
   std::string path;
   std::string topic;
+  std::string recover_out;
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -162,13 +475,15 @@ int main(int argc, char** argv) {
       verify_crc = true;
     } else if (a == "--topic" && i + 1 < argc) {
       topic = argv[++i];
+    } else if (a == "--recover" && i + 1 < argc) {
+      recover_out = argv[++i];
     } else if (a == "-h" || a == "--help") {
-      std::cout << "Usage: " << argv[0] << kUsage;
+      print_usage(std::cout, argv[0]);
       return EXIT_SUCCESS;
     } else if (!a.empty() && a[0] == '-') {
       // A misspelt --verify-crc used to be taken as the file name and skip verification.
-      std::cerr << "[qnx_mcap_info] Unknown option or missing value: " << a << "\nUsage: " << argv[0]
-                << kUsage;
+      std::cerr << "[qnx_mcap_info] Unknown option or missing value: " << a << "\n";
+      print_usage(std::cerr, argv[0]);
       return 2;
     } else if (!path.empty()) {
       std::cerr << "[qnx_mcap_info] Give one file (got " << path << " and " << a << ")\n";
@@ -179,8 +494,15 @@ int main(int argc, char** argv) {
   }
 
   if (path.empty()) {
-    std::cerr << "Usage: " << argv[0] << kUsage;
+    print_usage(std::cerr, argv[0]);
     return EXIT_FAILURE;
+  }
+  if (!recover_out.empty()) {
+    if (verify_crc || !topic.empty()) {
+      std::cerr << "[qnx_mcap_info] --recover cannot be combined with other options\n";
+      return 2;
+    }
+    return recover(path, recover_out);
   }
 
   mcap::McapReader reader;
@@ -279,69 +601,21 @@ int main(int argc, char** argv) {
     }
 
     mcap::TypedRecordReader tr(*src, 8);
-#ifndef MCAP_COMPRESSION_NO_LZ4
-    mcap::LZ4Reader lz4_reader;
-#endif
-    mcap::ByteArray decomp_buf;
+    ChunkChecker checker;
     tr.onChunk = [&](const mcap::Chunk& chunk, mcap::ByteOffset) {
-      const std::byte* raw_bytes = nullptr;
-      uint64_t raw_len = 0;
-
-      if (chunk.compression.empty() || chunk.compression == "none") {
-        raw_bytes = chunk.records;
-        raw_len = chunk.compressedSize;
-      } else if (chunk.compression == "lz4") {
-#ifndef MCAP_COMPRESSION_NO_LZ4
-        auto dst = lz4_reader.decompressAll(chunk.records, chunk.compressedSize,
-                                            chunk.uncompressedSize, &decomp_buf);
-        if (!dst.ok()) {
-          std::cerr << "  [CRC/LZ4 ERROR] " << dst.message << "\n";
+      std::string why;
+      switch (checker.check(chunk, &why)) {
+        case ChunkChecker::Result::kBad:
+          std::cerr << "  " << why << "\n";
           ++crc_errors;
-          return;
-        }
-        raw_bytes = decomp_buf.data();
-        raw_len = decomp_buf.size();
-#else
-        std::cerr << "  [CRC/LZ4 ERROR] Binary built without LZ4 support\n";
-        ++crc_errors;
-        return;
-#endif
-      } else if (chunk.compression == "zstd") {
-#ifndef MCAP_COMPRESSION_NO_ZSTD
-        auto dst = mcap::ZStdReader::DecompressAll(chunk.records, chunk.compressedSize,
-                                                   chunk.uncompressedSize, &decomp_buf);
-        if (!dst.ok()) {
-          std::cerr << "  [CRC/ZSTD ERROR] " << dst.message << "\n";
-          ++crc_errors;
-          return;
-        }
-        raw_bytes = decomp_buf.data();
-        raw_len = decomp_buf.size();
-#else
-        std::cerr << "  [CRC/ZSTD ERROR] Binary built without Zstd support\n";
-        ++crc_errors;
-        return;
-#endif
-      } else {
-        std::cerr << "  [CRC ERROR] Unknown compression: " << chunk.compression << "\n";
-        ++crc_errors;
-        return;
+          break;
+        case ChunkChecker::Result::kNoCrc:
+          ++chunks_without_crc;
+          break;
+        case ChunkChecker::Result::kVerified:
+          ++chunks_checked;
+          break;
       }
-
-      // A CRC of 0 means the writer did not compute one: nothing was checked.
-      if (chunk.uncompressedCrc == 0) {
-        ++chunks_without_crc;
-        return;
-      }
-      uint32_t calc = mcap::internal::crc32Final(
-          mcap::internal::crc32Update(mcap::internal::CRC32_INIT, raw_bytes, raw_len));
-      if (calc != chunk.uncompressedCrc) {
-        std::cerr << "  [CRC MISMATCH] expected=0x" << std::hex << chunk.uncompressedCrc
-                  << " actual=0x" << calc << std::dec << "\n";
-        ++crc_errors;
-        return;
-      }
-      ++chunks_checked;
     };
     bool data_end_seen = false;
     mcap::ByteOffset data_end_offset = 0;

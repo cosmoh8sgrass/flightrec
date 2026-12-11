@@ -533,7 +533,9 @@ function applyReport(r) {
   const codecs = (r.integrity.compression_codecs || ['none']).join(',');
   const ratio = r.integrity.compression_ratio ? ` (${r.integrity.compression_ratio}x)` : '';
   const integrityOk = r.integrity.ok ?? (r.integrity.has_valid_footer && r.integrity.crc_errors === 0);
-  document.getElementById('kpiIntegrity').textContent = integrityOk ? 'VERIFIED' : 'DAMAGED';
+  // A file rebuilt by qnx_mcap_info --recover passes its CRCs but is not the original.
+  document.getElementById('kpiIntegrity').textContent =
+    !integrityOk ? 'DAMAGED' : (r.integrity.recovered ? 'RECOVERED' : 'VERIFIED');
   document.getElementById('kpiIntegritySub').textContent =
     `${r.integrity.messages_count} msgs · ${r.integrity.chunks_verified} CRC chunks · ${codecs}${ratio}`;
   document.getElementById('kpiAiPeak').textContent = `${r.metrics.peak_ai_cmd_speed_mps} m/s`;

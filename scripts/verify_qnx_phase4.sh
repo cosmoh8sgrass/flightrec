@@ -159,6 +159,12 @@ wait $DPID || true
 echo "=== ai_planner_asan ASan excerpt ==="
 head -n 30 /tmp/qnx_recordings_asan/ai_asan.log
 grep -q "ERROR: AddressSanitizer: heap-buffer-overflow" /tmp/qnx_recordings_asan/ai_asan.log
+if ! grep "ASan report forwarded to /dev/flightrec" /tmp/qnx_recordings_asan/ai_asan.log; then
+  echo "ERROR: ai_planner_asan did not forward its ASan report. If the log also lacks"
+  echo "       \"AddressSanitizer active\", this libasan.so.8 has no __asan_set_error_report_callback."
+  exit 1
+fi
+grep -q "ASan report forwarded to /dev/flightrec: log=ok" /tmp/qnx_recordings_asan/ai_asan.log
 
 echo "=== /dev/flightrec daemon log ==="
 cat /tmp/qnx_recordings_asan/daemon.log
@@ -177,6 +183,26 @@ python3 "${REPO_ROOT}/host/ai_postmortem.py" "${LIVE_LOCAL}" --no-llm \
   --md-out "${LOCAL_ASAN_OUT}/report.md"
 grep -q "SAFE_CONTAINED" "${LOCAL_ASAN_OUT}/report.md"
 echo "[OK] Unified ASan -> _PULSE_CODE_DISCONNECT -> /dev/flightrec -> CRC32 -> SAFE_CONTAINED verified!"
+
+echo "=== ASan report recovered from the sealed crash snapshot ==="
+CRASH_LOCAL="$(ls "${LOCAL_ASAN_OUT}"/incident_*_crash_ai_planner.mcap | head -n 1)"
+python3 "${REPO_ROOT}/host/ai_postmortem.py" "${CRASH_LOCAL}" --no-llm \
+  --json-out "${LOCAL_ASAN_OUT}/crash_report.json" \
+  --md-out "${LOCAL_ASAN_OUT}/crash_report.md" > /dev/null
+sed -n '/AddressSanitizer Report Recovered/,/^```$/p' "${LOCAL_ASAN_OUT}/crash_report.md"
+(cd "${REPO_ROOT}" && FLIGHTREC_TEST_DIR="${LOCAL_ASAN_OUT}" FLIGHTREC_EXPECT_ASAN=1 \
+  python3 -m unittest host.tests.test_mcap_and_analyzer.TestQnxMcapAndPostmortem.test_09_crash_snapshot_carries_asan_report)
+# Frames are module+offset on the target; the host-side binary has -g, so the
+# offsets recorded in the black box must resolve to the overflowing line.
+read -r SYM_TOOL SYM_MODULE SYM_OFFSETS < <(python3 -c '
+import json, sys
+s = json.load(open(sys.argv[1]))["sanitizer_reports"][0]["symbolize"]
+print(s["tool"], s["module"], " ".join(s["offsets"]))' "${LOCAL_ASAN_OUT}/crash_report.json")
+echo "\$ ${SYM_TOOL} -Cfpe ${SYM_MODULE} ${SYM_OFFSETS}"
+# shellcheck disable=SC2086
+"${SYM_TOOL}" -Cfpe "${REPO_ROOT}/build-qnx-x86_64/${SYM_MODULE}" ${SYM_OFFSETS} | tee "${LOCAL_ASAN_OUT}/symbolized.txt"
+grep -q "trigger_heap_overflow" "${LOCAL_ASAN_OUT}/symbolized.txt"
+echo "[OK] Sealed QNX crash snapshot carries the ASan report; offsets resolve to ai_planner.cpp."
 
 echo "=== [4/4] Optional QNX 8.0 aarch64le QEMU execution ==="
 if [ "${VERIFY_AARCH64_QEMU:-0}" = "1" ]; then

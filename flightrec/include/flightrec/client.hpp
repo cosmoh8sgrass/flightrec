@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #if defined(__QNX__) || defined(__QNXNTO__)
@@ -153,24 +154,30 @@ class Client {
     hdr.sequence = sequence;
     hdr.payload_len = static_cast<uint32_t>(len);
     hdr.publish_time_ns = publish_time_ns ? publish_time_ns : realtime_now_ns();
-
-    std::vector<uint8_t> buf(sizeof(hdr) + len);
-    std::memcpy(buf.data(), &hdr, sizeof(hdr));
-    if (len > 0 && data != nullptr) {
-      std::memcpy(buf.data() + sizeof(hdr), data, len);
+    if (len > 0 && data == nullptr) {
+      return false;
     }
+    const size_t total = sizeof(hdr) + len;
 
+    // No heap allocation on this path: it runs inside the ASan error-report
+    // callback (see sanitizer_report.hpp), where the allocator must not be re-entered.
 #if defined(__QNX__) || defined(__QNXNTO__)
-    ssize_t wr = ::write(fd_, buf.data(), buf.size());
-    return wr == static_cast<ssize_t>(buf.size());
+    struct iovec iov[2];
+    iov[0].iov_base = &hdr;
+    iov[0].iov_len = sizeof(hdr);
+    iov[1].iov_base = const_cast<void*>(data);
+    iov[1].iov_len = len;
+    ssize_t wr = ::writev(fd_, iov, len > 0 ? 2 : 1);
+    return wr == static_cast<ssize_t>(total);
 #else
     flightrec_posix_frame_t frame {};
     frame.magic = FLIGHTREC_MSG_MAGIC;
     frame.op = FLIGHTREC_POSIX_OP_WRITE;
     frame.cmd = 0;
-    frame.payload_len = static_cast<uint32_t>(buf.size());
+    frame.payload_len = static_cast<uint32_t>(total);
     if (!write_all(&frame, sizeof(frame)) ||
-        !write_all(buf.data(), buf.size())) {
+        !write_all(&hdr, sizeof(hdr)) ||
+        (len > 0 && !write_all(data, len))) {
       return false;
     }
     flightrec_posix_reply_t rep {};
@@ -199,13 +206,24 @@ class Client {
                     const std::string& reason,
                     bool seal_snapshot = true,
                     int32_t offending_pid = 0) {
+    return inject_fault(kind, severity, source.c_str(), reason.c_str(),
+                        seal_snapshot, offending_pid);
+  }
+
+  // const char* overload never allocates, so it is safe from a sanitizer callback.
+  bool inject_fault(flightrec_fault_kind_t kind,
+                    uint32_t severity,
+                    const char* source,
+                    const char* reason,
+                    bool seal_snapshot = true,
+                    int32_t offending_pid = 0) {
     flightrec_fault_req_t req {};
     req.fault_kind = static_cast<uint32_t>(kind);
     req.severity = severity;
     req.offending_pid = offending_pid ? offending_pid : static_cast<int32_t>(::getpid());
     req.seal_snapshot = seal_snapshot ? 1u : 0u;
-    std::strncpy(req.source, source.c_str(), sizeof(req.source) - 1);
-    std::strncpy(req.reason, reason.c_str(), sizeof(req.reason) - 1);
+    std::strncpy(req.source, source, sizeof(req.source) - 1);
+    std::strncpy(req.reason, reason, sizeof(req.reason) - 1);
     return send_devctl(DCMD_FLIGHTREC_INJECT_FAULT, &req, sizeof(req));
   }
 

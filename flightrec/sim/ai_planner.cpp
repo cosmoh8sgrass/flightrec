@@ -23,6 +23,7 @@
 
 #include "flightrec/client.hpp"
 #include "flightrec/foxglove_schemas.hpp"
+#include "flightrec/sanitizer_report.hpp"
 
 namespace {
 
@@ -112,6 +113,10 @@ int main(int argc, char** argv) {
       flightrec::schemas::kPlannerCommandName, "jsonschema",
       flightrec::schemas::kPlannerCommandJson);
   uint16_t ch_cmd = client.register_channel("/planner/command", "json", cmd_schema);
+
+  if (flightrec::sanitizer_report::install_asan_forwarder(client, "ai_planner")) {
+    std::cout << "[ai_planner] AddressSanitizer active: its report will be recorded in /dev/flightrec\n";
+  }
 
   int ufd = ::socket(AF_INET, SOCK_DGRAM, 0);
   struct sockaddr_in dst {};

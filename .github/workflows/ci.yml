@@ -67,10 +67,11 @@ jobs:
           kill -INT "$DPID"
           wait "$DPID" || true
           grep -q "AddressSanitizer: heap-buffer-overflow" /tmp/ci_flightrec/ai.log
+          grep -q "ASan report forwarded to /dev/flightrec: log=ok" /tmp/ci_flightrec/ai.log
           grep -q "CRASH DETECTED" /tmp/ci_flightrec/daemon.log
           LIVE_MCAP="$(ls -t /tmp/ci_flightrec/flightrec_live_*.mcap | head -n 1)"
           ./build-ci/qnx_mcap_info --verify-crc "$LIVE_MCAP"
-          FLIGHTREC_TEST_DIR=/tmp/ci_flightrec python3 -m unittest -v host/tests/test_mcap_and_analyzer.py
+          FLIGHTREC_TEST_DIR=/tmp/ci_flightrec FLIGHTREC_EXPECT_ASAN=1 python3 -m unittest -v host/tests/test_mcap_and_analyzer.py
           python3 host/ai_postmortem.py "$LIVE_MCAP" --no-llm --json-out /tmp/ci_flightrec/report.json --md-out /tmp/ci_flightrec/report.md
 
       - name: Verify Codelab ASan & UBSan companion reproducer

@@ -37,7 +37,8 @@ typedef enum {
     FLIGHTREC_FAULT_KERNEL_DISCONNECT = 1, /* QNX _PULSE_CODE_DISCONNECT without clean unregister */
     FLIGHTREC_FAULT_HEARTBEAT_TIMEOUT = 2, /* Watchdog timer pulse deadline exceeded */
     FLIGHTREC_FAULT_ENVELOPE_BREACH   = 3, /* Safety controller rejected unsafe AI command */
-    FLIGHTREC_FAULT_MANUAL_TRIGGER    = 4  /* Operator or CLI snapshot trigger */
+    FLIGHTREC_FAULT_MANUAL_TRIGGER    = 4, /* Operator or CLI snapshot trigger */
+    FLIGHTREC_FAULT_SANITIZER         = 5  /* Client's AddressSanitizer reported a memory error just before it aborts */
 } flightrec_fault_kind_t;
 
 typedef struct {

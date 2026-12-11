@@ -17,6 +17,7 @@ import argparse
 import dataclasses
 import json
 import os
+import re
 import sys
 import urllib.request
 from pathlib import Path
@@ -25,13 +26,98 @@ from typing import Any, Dict, List, Optional, Tuple
 from mcap_reader_pure import ParsedMcap, read_mcap_file
 
 
+_SAN_KIND_RE = re.compile(r"ERROR: AddressSanitizer: ([\w-]+)")
+_SAN_ACCESS_RE = re.compile(r"\b(READ|WRITE) of size (\d+)")
+# GCC 12 (QNX SDP 8.0) prints "to the right of"; newer runtimes print "after".
+_SAN_REGION_RE = re.compile(
+    r"located (\d+) bytes (to the right of|to the left of|after|before|inside of) (\d+)-byte region"
+)
+_SAN_SYM_FRAME_RE = re.compile(r"^\s*#(\d+) 0x[0-9a-fA-F]+ in (.+?) (\S+?):(\d+)(?::\d+)?\s*$")
+_SAN_RAW_FRAME_RE = re.compile(r"^\s*#(\d+) 0x[0-9a-fA-F]+\s+(?:in (\S+) )?\(([^)+]+)\+(0x[0-9a-fA-F]+)\)")
+_RUNTIME_MODULE_HINTS = ("libasan", "libubsan", "libc.so", "libc++", "libstdc++", "ld-linux", "libgcc")
+
+
+def _is_runtime_frame(frame: Dict[str, Any]) -> bool:
+    if "file" in frame:
+        f = frame["file"]
+        return "libsanitizer" in f or f.startswith("/usr/include/") or "sanitizer_common" in f
+    module = os.path.basename(frame.get("module", ""))
+    return module.startswith(_RUNTIME_MODULE_HINTS) or frame.get("function") == "_start"
+
+
+def _parse_frames(section: str) -> List[Dict[str, Any]]:
+    frames: List[Dict[str, Any]] = []
+    for line in section.splitlines():
+        m = _SAN_SYM_FRAME_RE.match(line)
+        if m and "(" not in m.group(3):
+            frames.append({"index": int(m.group(1)), "function": m.group(2), "file": m.group(3), "line": int(m.group(4))})
+            continue
+        m = _SAN_RAW_FRAME_RE.match(line)
+        if m:
+            fr: Dict[str, Any] = {"index": int(m.group(1)), "module": m.group(3), "offset": m.group(4)}
+            if m.group(2):
+                fr["function"] = m.group(2)
+            frames.append(fr)
+    return frames
+
+
+def _frame_str(frame: Optional[Dict[str, Any]]) -> Optional[str]:
+    if frame is None:
+        return None
+    if "file" in frame:
+        return f"{frame['function']} at {os.path.basename(frame['file'])}:{frame['line']}"
+    return f"{os.path.basename(frame['module'])}+{frame['offset']}"
+
+
+def parse_sanitizer_report(text: str, arch: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Extracts the memory-error class, access, region and first user-code frames
+    from an AddressSanitizer report (symbolized Linux or unsymbolized QNX form)."""
+    kind_m = _SAN_KIND_RE.search(text)
+    if not kind_m:
+        return None
+    access_m = _SAN_ACCESS_RE.search(text)
+    region_m = _SAN_REGION_RE.search(text)
+
+    alloc_split = re.split(r"^\s*(?:previously )?(?:allocated|freed) by thread .*$", text, maxsplit=1, flags=re.M)
+    access_section = alloc_split[0]
+    alloc_section = alloc_split[1].split("SUMMARY:")[0] if len(alloc_split) > 1 else ""
+    access_frames = [f for f in _parse_frames(access_section) if not _is_runtime_frame(f)]
+    alloc_frames = [f for f in _parse_frames(alloc_section) if not _is_runtime_frame(f)]
+
+    excerpt_lines = [ln for ln in text.splitlines() if ln.strip() and not set(ln.strip()) <= {"="}]
+    result: Dict[str, Any] = {
+        "kind": kind_m.group(1),
+        "access": access_m.group(1) if access_m else None,
+        "access_size": int(access_m.group(2)) if access_m else None,
+        "region": (
+            f"{region_m.group(1)} bytes {region_m.group(2)} {region_m.group(3)}-byte region" if region_m else None
+        ),
+        "top_frame": _frame_str(access_frames[0] if access_frames else None),
+        "alloc_frame": _frame_str(alloc_frames[0] if alloc_frames else None),
+        "user_frames": [_frame_str(f) for f in access_frames[:6]],
+        "excerpt": "\n".join(excerpt_lines[:16]),
+    }
+
+    unresolved = [f for f in access_frames[:1] + alloc_frames[:1] if "file" not in f]
+    if unresolved:
+        module = os.path.basename(unresolved[0]["module"])
+        offsets = [f["offset"] for f in unresolved if os.path.basename(f["module"]) == module]
+        tool = {"x86_64": "ntox86_64-addr2line", "aarch64le": "ntoaarch64-addr2line"}.get(arch or "", "addr2line")
+        result["symbolize"] = {"tool": tool, "module": module, "offsets": offsets}
+        result["symbolize_hint"] = f"{tool} -Cfpe {module} {' '.join(offsets)}"
+    return result
+
+
 def _try_llm_narrative(summary_payload: Dict[str, Any]) -> Tuple[Optional[str], str]:
     """Optional pluggable LLM narrative enrichment using stdlib urllib only."""
     prompt = (
         "You are a senior QNX safety & autonomous-systems engineer reviewing a "
         "post-incident black-box MCAP telemetry summary from a QNX OS 8.0 robot/vehicle. "
         "Write a concise, authoritative 3-5 sentence executive root-cause narrative "
-        "citing the exact fault events, speed clamp numbers, and QNX kernel isolation outcome.\n\n"
+        "citing the exact fault events, speed clamp numbers, and QNX kernel isolation outcome. "
+        "If sanitizer_evidence is present, it is the crashed process's own AddressSanitizer "
+        "report recovered from the black box: name the memory-error class, the faulting "
+        "function/line (or module+offset), and the code fix it points to.\n\n"
         f"TELEMETRY_SUMMARY_JSON:\n{json.dumps(summary_payload, indent=2)}"
     )
 
@@ -55,8 +141,8 @@ def _try_llm_narrative(summary_payload: Dict[str, Any]) -> Tuple[Optional[str], 
             with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.loads(resp.read().decode())
                 return data["candidates"][0]["content"]["parts"][0]["text"].strip(), f"gemini:{model}"
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[ai_postmortem] Gemini narrative failed, trying next engine: {exc}", file=sys.stderr)
 
     openai_key = os.environ.get("OPENAI_API_KEY")
     if openai_key:
@@ -79,15 +165,15 @@ def _try_llm_narrative(summary_payload: Dict[str, Any]) -> Tuple[Optional[str], 
             with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.loads(resp.read().decode())
                 return data["choices"][0]["message"]["content"].strip(), "openai"
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[ai_postmortem] OpenAI narrative failed, trying next engine: {exc}", file=sys.stderr)
 
     anthropic_key = os.environ.get("ANTHROPIC_API_KEY")
     if anthropic_key:
         try:
             body = json.dumps(
                 {
-                    "model": os.environ.get("ANTHROPIC_MODEL", "claude-3-5-haiku-latest"),
+                    "model": os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"),
                     "max_tokens": 300,
                     "messages": [{"role": "user", "content": prompt}],
                 }
@@ -104,8 +190,8 @@ def _try_llm_narrative(summary_payload: Dict[str, Any]) -> Tuple[Optional[str], 
             with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.loads(resp.read().decode())
                 return data["content"][0]["text"].strip(), "anthropic"
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[ai_postmortem] Anthropic narrative failed, trying next engine: {exc}", file=sys.stderr)
 
     return None, "deterministic-physics-engine"
 
@@ -118,6 +204,8 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
     faults: List[Dict[str, Any]] = []
     planner_cmds: List[Dict[str, Any]] = []
     logs: List[Dict[str, Any]] = []
+    log_times_ns: List[int] = []
+    crash_ns: Optional[int] = None
     channel_counts: Dict[str, int] = {}
 
     first_ts = None
@@ -143,12 +231,15 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
         elif topic == "/flightrec/faults":
             obj["_rel_s"] = round(rel_s, 3)
             faults.append(obj)
+            if obj.get("fault_kind") == "KERNEL_DISCONNECT" and crash_ns is None:
+                crash_ns = msg.log_time
         elif topic == "/planner/command":
             obj["_rel_s"] = round(rel_s, 3)
             planner_cmds.append(obj)
         elif topic == "/flightrec/logs":
             obj["_rel_s"] = round(rel_s, 3)
             logs.append(obj)
+            log_times_ns.append(msg.log_time)
 
     duration_s = ((last_ts - first_ts) / 1e9) if (first_ts and last_ts and last_ts >= first_ts) else 0.0
 
@@ -206,12 +297,49 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
     has_envelope_breach = "ENVELOPE_BREACH" in fault_kinds or peak_ai_speed > 14.0
     has_timeout = "HEARTBEAT_TIMEOUT" in fault_kinds
 
+    arch = next((m.metadata.get("arch") for m in parsed.metadata if m.metadata.get("arch")), None)
+    sanitizer_reports: List[Dict[str, Any]] = []
+    for lg, lg_ns in zip(logs, log_times_ns):
+        text = str(lg.get("message", ""))
+        if int(lg.get("level", 0)) < 5 or "AddressSanitizer" not in text:
+            continue
+        rep = parse_sanitizer_report(text, arch)
+        if rep is None:
+            continue
+        rep["source"] = lg.get("name")
+        rep["_rel_s"] = lg["_rel_s"]
+        if crash_ns is not None and crash_ns >= lg_ns:
+            rep["ms_before_disconnect"] = round((crash_ns - lg_ns) / 1e6, 3)
+        sanitizer_reports.append(rep)
+
     root_causes: List[str] = []
     if has_envelope_breach:
         root_causes.append(
             f"Untrusted AI planner issued out-of-envelope speed command ({peak_ai_speed:.1f} m/s vs 14.0 m/s safe cap); "
             f"QNX safety controller clamped vehicle velocity to <= {peak_actual_speed:.2f} m/s across {clamped_frames} frames."
         )
+    for rep in sanitizer_reports:
+        detail = ", ".join(
+            x
+            for x in (
+                f"{rep['access']} of size {rep['access_size']}" if rep.get("access") else None,
+                rep.get("region"),
+            )
+            if x
+        )
+        line = (
+            f"The crashed process's own AddressSanitizer report was recovered from the black box: "
+            f"{rep['kind']}{f' ({detail})' if detail else ''} in '{rep.get('source')}'; "
+            f"faulting frame {rep.get('top_frame') or 'unresolved'}"
+        )
+        if rep.get("alloc_frame"):
+            line += f"; object allocated in {rep['alloc_frame']}"
+        if rep.get("ms_before_disconnect") is not None:
+            line += f"; recorded {rep['ms_before_disconnect']:.1f} ms before the kernel disconnect"
+        line += "."
+        if rep.get("symbolize_hint"):
+            line += f" Resolve the frames with `{rep['symbolize_hint']}`."
+        root_causes.append(line)
     if has_kernel_crash:
         crash_ev = next(f for f in faults if f.get("fault_kind") == "KERNEL_DISCONNECT")
         root_causes.append(
@@ -257,6 +385,9 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
             "chunks_verified": parsed.chunks_verified,
             "crc_errors": parsed.crc_errors,
         },
+        "sanitizer_evidence": [
+            {k: v for k, v in rep.items() if k != "_rel_s"} for rep in sanitizer_reports
+        ],
     }
 
     llm_text = None
@@ -328,6 +459,7 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
         "root_causes": root_causes,
         "mode_transitions": transitions,
         "faults": faults,
+        "sanitizer_reports": sanitizer_reports,
         "telemetry_series": series,
     }
 
@@ -368,6 +500,23 @@ def render_markdown_report(report: Dict[str, Any]) -> str:
     ]
     for rc in report["root_causes"]:
         lines.append(f"- {rc}")
+
+    for rep in report.get("sanitizer_reports", []):
+        lines += [
+            "",
+            "## AddressSanitizer Report Recovered from the Black Box",
+            "",
+            f"- **Process:** `{rep.get('source')}` · **Error:** `{rep['kind']}`"
+            + (f" · **Access:** {rep['access']} of size {rep['access_size']}" if rep.get("access") else "")
+            + (f" · **Region:** {rep['region']}" if rep.get("region") else ""),
+            f"- **Faulting frame:** `{rep.get('top_frame') or 'unresolved'}`"
+            + (f" · **Allocated at:** `{rep['alloc_frame']}`" if rep.get("alloc_frame") else ""),
+        ]
+        if rep.get("ms_before_disconnect") is not None:
+            lines.append(f"- **Recorded:** {rep['ms_before_disconnect']:.1f} ms before the QNX kernel disconnect")
+        if rep.get("symbolize_hint"):
+            lines.append(f"- **Symbolize on the host:** `{rep['symbolize_hint']}`")
+        lines += ["", "```text", rep["excerpt"], "```"]
 
     lines += ["", "## Safety Mode Transitions", "", "| t (s) | From | To | Actual Speed (m/s) | AI Cmd (m/s) |", "| :--- | :--- | :--- | :--- | :--- |"]
     for tr in report["mode_transitions"]:

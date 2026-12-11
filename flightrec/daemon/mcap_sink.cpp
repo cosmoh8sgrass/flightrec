@@ -63,6 +63,15 @@ std::string json_escape(const std::string& s) {
   return out;
 }
 
+// Lets host tools pick the matching cross addr2line for unsymbolized QNX stacks.
+#if defined(__aarch64__)
+constexpr const char* kTargetArch = "aarch64le";
+#elif defined(__x86_64__)
+constexpr const char* kTargetArch = "x86_64";
+#else
+constexpr const char* kTargetArch = "unknown";
+#endif
+
 std::string sanitize_tag(const std::string& s) {
   std::string out;
   for (char c : s) {
@@ -83,7 +92,8 @@ const char* fault_kind_str(flightrec_fault_kind_t kind) {
     case FLIGHTREC_FAULT_HEARTBEAT_TIMEOUT: return "HEARTBEAT_TIMEOUT";
     case FLIGHTREC_FAULT_ENVELOPE_BREACH:   return "ENVELOPE_BREACH";
     case FLIGHTREC_FAULT_MANUAL_TRIGGER:    return "MANUAL_TRIGGER";
-    default:                                return "NONE";
+    case FLIGHTREC_FAULT_SANITIZER:         return "SANITIZER";
+    default:                               return "NONE";
   }
 }
 
@@ -203,6 +213,7 @@ class McapSink::Impl {
 #else
     meta.metadata["os"] = "Linux (host verification build)";
 #endif
+    meta.metadata["arch"] = kTargetArch;
     meta.metadata["cycles_per_sec"] = std::to_string(cycles_per_sec_);
     meta.metadata["compression"] = cfg_.compression;
     meta.metadata["library"] = "qnx-mcap/1.0";
@@ -433,6 +444,7 @@ class McapSink::Impl {
     meta.metadata["snapshot_seq"] = std::to_string(seq);
     meta.metadata["records_captured"] = std::to_string(records.size());
     meta.metadata["sealed_at_ns"] = std::to_string(wall_now_ns());
+    meta.metadata["arch"] = kTargetArch;
 #if defined(__QNX__) || defined(__QNXNTO__)
     meta.metadata["platform"] = "QNX OS 8.0";
 #else

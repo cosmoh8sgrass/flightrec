@@ -1,4 +1,5 @@
 #include <atomic>
+#include <cerrno>
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
@@ -25,7 +26,19 @@ void print_usage(const char* prog) {
             << "  --posttrigger-ms <ms>   Post-fault capture delay before sealing incident .mcap (default: 0)\n"
             << "  --ipc-prio <prio>       QNX SCHED_FIFO priority of the IPC receive thread before its first\n"
             << "                          message; it then runs at each sender's priority (default: 20)\n"
-            << "  --writer-prio <prio>    QNX SCHED_FIFO priority for MCAP writer (default: 10)\n";
+            << "  --writer-prio <prio>    QNX SCHED_FIFO priority for MCAP writer (default: 10)\n"
+            << "  --max-snapshots <n>     Keep at most n incident_*.mcap files, deleting the oldest;\n"
+            << "                          the newest crash snapshot is always kept (default: 0 = no limit)\n"
+            << "  --max-snapshot-mb <mb>  Same, by total size of incident_*.mcap files (default: 0 = no limit)\n";
+}
+
+// Whole non-negative decimal number, or false.
+bool parse_count(const char* s, unsigned long long& out) {
+  if (s == nullptr || *s < '0' || *s > '9') return false;
+  char* end = nullptr;
+  errno = 0;
+  out = std::strtoull(s, &end, 10);
+  return errno == 0 && *end == '\0';
 }
 
 }  // namespace
@@ -67,6 +80,17 @@ int main(int argc, char** argv) {
       ipc_rt_priority = std::atoi(argv[++i]);
     } else if (arg == "--writer-prio" && i + 1 < argc) {
       cfg.writer_rt_priority = std::atoi(argv[++i]);
+    } else if ((arg == "--max-snapshots" || arg == "--max-snapshot-mb") && i + 1 < argc) {
+      unsigned long long v = 0;
+      if (!parse_count(argv[++i], v) || v > (1ULL << 40)) {
+        std::cerr << "[flightrec] " << arg << " must be a whole number (0 = no limit)\n";
+        return 2;
+      }
+      if (arg == "--max-snapshots") {
+        cfg.max_snapshots = static_cast<size_t>(v);
+      } else {
+        cfg.max_snapshot_bytes = static_cast<uint64_t>(v) * 1024 * 1024;
+      }
     } else if (arg == "-h" || arg == "--help") {
       print_usage(argv[0]);
       return EXIT_SUCCESS;

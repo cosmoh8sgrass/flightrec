@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -15,7 +16,9 @@
 
 #include <arpa/inet.h>
 #include <deque>
+#include <dirent.h>
 #include <fcntl.h>
+#include <functional>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -209,6 +212,44 @@ bool zstd_built_in() {
 #endif
 }
 
+struct SnapshotFile {
+  uint64_t seq = 0;
+  std::string name;
+  uint64_t bytes = 0;
+};
+
+// incident_<seq>_<reason>.mcap files in `dir`, oldest (lowest seq) first.
+std::vector<SnapshotFile> list_snapshots(const std::string& dir) {
+  std::vector<SnapshotFile> out;
+  DIR* d = ::opendir(dir.c_str());
+  if (d == nullptr) return out;
+  static const std::string kPrefix = "incident_";
+  while (const struct dirent* e = ::readdir(d)) {
+    const std::string name = e->d_name;
+    if (name.compare(0, kPrefix.size(), kPrefix) != 0 || name.size() < kPrefix.size() + 6 ||
+        name.compare(name.size() - 5, 5, ".mcap") != 0) {
+      continue;
+    }
+    const char* digits = name.c_str() + kPrefix.size();
+    char* end = nullptr;
+    const unsigned long long seq = std::strtoull(digits, &end, 10);
+    if (end == digits) continue;
+    struct stat st {};
+    if (::stat((dir + "/" + name).c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+    out.push_back({seq, name, static_cast<uint64_t>(st.st_size)});
+  }
+  ::closedir(d);
+  std::sort(out.begin(), out.end(), [](const SnapshotFile& a, const SnapshotFile& b) {
+    return a.seq != b.seq ? a.seq < b.seq : a.name < b.name;
+  });
+  return out;
+}
+
+bool is_crash_snapshot(const std::string& name) {
+  const size_t sep = name.find('_', std::strlen("incident_"));
+  return sep != std::string::npos && name.compare(sep + 1, 6, "crash_") == 0;
+}
+
 mcap::Compression resolve_compression(const std::string& name) {
 #if !defined(MCAP_COMPRESSION_NO_ZSTD)
   if (name == "zstd") return mcap::Compression::Zstd;
@@ -237,6 +278,10 @@ class McapSink::Impl {
 
   bool start() {
     ensure_dir(cfg_.output_dir);
+    // Continue after an earlier run's snapshots: once the limit deletes the lowest
+    // numbers, restarting at 1 would make the newest file look like the oldest.
+    const auto existing = list_snapshots(cfg_.output_dir);
+    if (!existing.empty()) next_snapshot_seq_.store(existing.back().seq);
 
     // The name has one-second resolution; a daemon restarted within that second
     // must not truncate the recording the previous one just sealed.
@@ -526,8 +571,46 @@ class McapSink::Impl {
     }
     std::cout << "[flightrec] Sealed crash-safe MCAP snapshot (" << records.size()
               << " records, " << snap_file.size() << " bytes): " << snap_path << "\n";
+    enforce_snapshot_limits(snap_path);
     return snap_path;
   }
+
+  void set_log_callback(std::function<void(const std::string&)> cb) { log_cb_ = std::move(cb); }
+
+  // Deletes the oldest incident files until the limits hold. The file just sealed and
+  // the newest crash snapshot always stay, so rotation never loses the last crash.
+  void enforce_snapshot_limits(const std::string& just_sealed) {
+    if (cfg_.max_snapshots == 0 && cfg_.max_snapshot_bytes == 0) return;
+    std::lock_guard<std::mutex> lock(retention_mu_);
+    const auto snaps = list_snapshots(cfg_.output_dir);
+    const std::string sealed_name = just_sealed.substr(just_sealed.rfind('/') + 1);
+    std::string newest_crash;
+    uint64_t total = 0;
+    for (const auto& s : snaps) {
+      if (is_crash_snapshot(s.name)) newest_crash = s.name;
+      total += s.bytes;
+    }
+    size_t count = snaps.size();
+    for (const auto& s : snaps) {
+      const bool over = (cfg_.max_snapshots > 0 && count > cfg_.max_snapshots) ||
+                        (cfg_.max_snapshot_bytes > 0 && total > cfg_.max_snapshot_bytes);
+      if (!over) break;
+      if (s.name == sealed_name || s.name == newest_crash) continue;
+      const std::string path = cfg_.output_dir + "/" + s.name;
+      if (::unlink(path.c_str()) != 0) {
+        std::cerr << "[flightrec] WARNING: snapshot limit could not delete " << path << ": "
+                  << std::strerror(errno) << "\n";
+        continue;
+      }
+      --count;
+      total -= s.bytes;
+      snapshots_deleted_.fetch_add(1, std::memory_order_relaxed);
+      std::cout << "[flightrec] Snapshot limit: deleted " << path << " (" << s.bytes << " bytes)\n";
+      if (log_cb_) log_cb_("Snapshot limit: deleted " + s.name);
+    }
+  }
+
+  uint64_t snapshots_deleted() const { return snapshots_deleted_.load(std::memory_order_relaxed); }
 
   void fill_stats(flightrec_stats_t& out) const {
     std::memset(&out, 0, sizeof(out));
@@ -578,6 +661,7 @@ class McapSink::Impl {
         << "\"crashed_clients\":" << crashed_clients << ","
         << "\"fault_events\":" << s.fault_events << ","
         << "\"snapshots_sealed\":" << s.snapshots_sealed << ","
+        << "\"snapshots_deleted\":" << snapshots_deleted() << ","
         << "\"ipc_ingest_p50_ns\":" << s.ipc_ingest_p50_ns << ","
         << "\"ipc_ingest_p99_ns\":" << s.ipc_ingest_p99_ns << ","
         << "\"ipc_ingest_max_ns\":" << s.ipc_ingest_max_ns << ","
@@ -850,6 +934,9 @@ class McapSink::Impl {
   std::atomic<uint64_t> fault_events_{0};
   std::atomic<uint64_t> snapshots_sealed_{0};
   std::atomic<uint64_t> next_snapshot_seq_{0};
+  std::atomic<uint64_t> snapshots_deleted_{0};
+  std::mutex retention_mu_;
+  std::function<void(const std::string&)> log_cb_;
   uint64_t cycles_per_sec_ = 1000000000ULL;
 
   std::atomic<int> listen_fd_{-1};
@@ -870,6 +957,8 @@ McapSink::McapSink(const SinkConfig& cfg) : impl_(std::make_unique<Impl>(cfg)) {
 McapSink::~McapSink() { stop(); }
 
 bool McapSink::start() {
+  // Set before the writer thread starts; emit_log reads log_channel_id_ when it runs.
+  impl_->set_log_callback([this](const std::string& msg) { emit_log(3, "flightrec", msg); });
   if (!impl_->start()) {
     return false;
   }

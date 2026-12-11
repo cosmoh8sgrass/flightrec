@@ -309,6 +309,44 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertEqual(d.stop(), 0, "the daemon must survive a full disk / size limit")
         self.assertIn("recording is incomplete", d.text())
 
+    def test_snapshot_limit_deletes_oldest_but_keeps_the_newest_crash(self) -> None:
+        d = self.start("--max-snapshots", "3").wait_ready()
+        victim = Conn(d.sock)
+        self.assertEqual(victim.register("victim"), 0)
+        victim.close()  # no graceful close: the daemon seals a crash snapshot
+        conn = Conn(d.sock)
+        deadline = time.monotonic() + 5
+        while conn.stats()["snapshots_sealed"] < 1 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        for _ in range(5):
+            status, _ = conn.seal("manual")
+            self.assertEqual(status, 0)
+        self.assertEqual(conn.status_json()["snapshots_deleted"], 3)
+        conn.close()
+        self.assertEqual(d.stop(), 0)
+        self.assertEqual(sorted(p.name for p in d.out.glob("incident_*.mcap")),
+                         ["incident_001_crash_victim.mcap", "incident_005_manual.mcap",
+                          "incident_006_manual.mcap"])
+        live = read_mcap_file(next(d.out.glob("flightrec_live_*.mcap")))
+        topic = {cid: ch.topic for cid, ch in live.channels.items()}
+        logs = [json.loads(m.data)["message"] for m in live.messages
+                if topic[m.channel_id] == "/flightrec/logs"]
+        self.assertIn("Snapshot limit: deleted incident_002_manual.mcap", logs)
+
+    def test_snapshot_size_limit_counts_files_from_earlier_runs(self) -> None:
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / "incident_041_manual.mcap").write_bytes(b"\0" * (2 * 1024 * 1024))
+        d = self.start("--max-snapshot-mb", "1").wait_ready()
+        conn = Conn(d.sock)
+        status, snap = conn.seal("manual")
+        conn.close()
+        self.assertEqual(status, 0)
+        # Numbering continues after the old file, so the new one is never taken for the oldest.
+        self.assertEqual(Path(snap).name, "incident_042_manual.mcap")
+        self.assertEqual([p.name for p in out.glob("incident_*.mcap")], ["incident_042_manual.mcap"])
+        self.assertEqual(d.stop(), 0)
+
     def test_ctl_reports_usage_errors_without_a_daemon(self) -> None:
         ctl = binary("flightrec_ctl")
         nowhere = str(self.tmp / "none.sock")
@@ -329,6 +367,9 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertIn("sequense", res.stderr)
         res = run([binary("flightrec_daemon"), "--pretrigger", "0"])
         self.assertEqual(res.returncode, 2)
+        for bad in ("-1", "3x", ""):
+            res = run([binary("flightrec_daemon"), "--max-snapshots", bad])
+            self.assertEqual(res.returncode, 2, bad)
 
     def test_taken_udp_port_is_a_startup_error(self) -> None:
         d = self.start().wait_ready()

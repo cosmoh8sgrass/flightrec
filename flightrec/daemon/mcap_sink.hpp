@@ -37,6 +37,10 @@ struct SinkConfig {
   size_t pretrigger_slots = 1200;
   uint32_t posttrigger_ms = 0;       // Optional post-fault capture delay before sealing (e.g. 2200ms)
   int writer_rt_priority = 10;       // Lower than IPC handler thread on QNX
+  // incident_*.mcap limits in output_dir; 0 = unlimited. A target's disk is small and a
+  // looping fault would otherwise fill it, and then no later crash could be recorded.
+  size_t max_snapshots = 0;
+  uint64_t max_snapshot_bytes = 0;
 };
 
 // Decoupled MCAP writer + pre-trigger black-box snapshotter + live TCP mirror.

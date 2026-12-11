@@ -198,7 +198,7 @@ Passed all 26 test cases with 1658 assertions.
 
 ## Demo video script (under 3 minutes, target 2:50)
 
-Record on the QNX machine. Large terminal font, one command per shot. Show `uname -a` once at the start of the QNX shots.
+Record on the QNX machine. Large terminal font, one command per shot. Show `uname -a` once at the start of the QNX shots. Save each shot as its own file and join them with `./scripts/make_demo_video.sh` (title and end cards, 1080p, captions from `docs/media/captions_template.srt`, fails at 3:00 or longer). The times below include its 4-second title card.
 
 - **0:00–0:15 — The problem.** "Robots pair an untrusted AI planner with a real-time safety controller. When the AI crashes, you need to know why, without slowing the controller. We ported Foxglove MCAP to QNX 8.0 and built a black box on it that the kernel seals when a process dies." Show the README's 3D screenshot.
 - **0:15–0:35 — The port, on target.** `make -C ports/mcap install` (tail: LZ4 and Zstd enabled). On QNX: `uname -a`, then `./mcap_upstream_unit_tests` → `Passed all 26 test cases`. Cut to ARM64: `HW CRC32: ARMv8 FEAT_CRC32 enabled`, `8 passed`.

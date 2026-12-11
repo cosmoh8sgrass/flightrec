@@ -18,6 +18,8 @@ third_party/
 recordings/
 output/
 *.mcap
+# Demo video builds (scripts/make_demo_video.sh); the video goes to YouTube, not git.
+*.mp4
 # Recordings meant for readers (e.g. the QNX crash snapshot) live under samples/.
 !samples/**/*.mcap
 *.sock

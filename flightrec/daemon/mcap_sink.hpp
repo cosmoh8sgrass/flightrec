@@ -64,9 +64,12 @@ class McapSink {
   uint16_t register_schema(const std::string& name,
                            const std::string& encoding,
                            const std::string& data);
+  // 0 if schema_id is neither 0 (no schema) nor a registered schema: the MCAP writer
+  // would refuse every message on such a channel.
   uint16_t register_channel(const std::string& topic,
                             const std::string& encoding,
                             uint16_t schema_id);
+  bool has_channel(uint16_t channel_id) const;
 
   // Hot-path message ingestion (zero heap allocation via PreallocatedRingQueue).
   bool enqueue_message(uint16_t channel_id,

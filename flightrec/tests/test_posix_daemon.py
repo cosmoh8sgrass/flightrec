@@ -407,6 +407,23 @@ class PosixDaemonTests(unittest.TestCase):
         logs = [json.loads(m.data)["message"] for m in live.messages if topic[m.channel_id] == "/flightrec/logs"]
         self.assertTrue(any("still connected when the recorder stopped" in m for m in logs), logs)
 
+    def test_frames_the_recorder_cannot_write_are_refused_not_counted(self) -> None:
+        d = self.start().wait_ready()
+        conn = Conn(d.sock)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.register("sensor"), 0)
+        ch = conn.channel("/ok")
+        before = conn.stats()["messages_ingested"]
+        self.assertEqual(conn.publish(999, 0, b'{"t":1}'), errno.EINVAL)  # never registered
+        newer = MSG_HDR.pack(MAGIC, 2, ch, 0, 7, 0) + b'{"t":1}'  # a later wire version
+        self.assertEqual(conn.request(OP_WRITE, 0, newer)[0], errno.EPROTO)
+        self.assertEqual(conn.stats()["messages_ingested"], before)
+        # A channel whose schema was never registered would have every message dropped.
+        status, body = conn.request(OP_DEVCTL, DCMD_REGISTER_CHANNEL,
+                                    REG_CHANNEL.pack(b"/no_schema", b"json", 77, 0))
+        self.assertEqual((status, REG_CHANNEL.unpack(body)[3]), (0, 0))
+        self.assertEqual(conn.publish(ch, 0, b'{"t":1}'), 0)
+
     def test_a_client_that_unregistered_is_not_watched_any_more(self) -> None:
         d = self.start().wait_ready()
         ctrl = Conn(d.sock)

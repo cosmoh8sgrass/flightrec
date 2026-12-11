@@ -199,8 +199,9 @@ class FlightRecEngine {
     return sink_.register_channel(topic, enc, req.schema_id);
   }
 
-  // 0, or the errno the writer gets back: EINVAL for a bad frame, EAGAIN for a
-  // client over its rate limit, EIO if the sink refused the record.
+  // 0, or the errno the writer gets back: EINVAL for a bad frame or a channel that
+  // was never registered, EPROTO for another wire version, EAGAIN for a client over
+  // its rate limit, EIO if the sink refused the record.
   int ingest_message(uint32_t client_id,
                      const flightrec_msg_hdr_t& hdr,
                      const void* payload,
@@ -209,6 +210,10 @@ class FlightRecEngine {
         hdr.payload_len > FLIGHTREC_MAX_PAYLOAD_LEN) {
       return EINVAL;
     }
+    // Another version may lay the header out differently; guessing would mis-record.
+    if (hdr.version != FLIGHTREC_WIRE_VERSION) return EPROTO;
+    // The MCAP writer would drop it, after it had been counted and mirrored live.
+    if (!sink_.has_channel(hdr.channel_id)) return EINVAL;
     bool refuse = false;
     std::string name, warning;
     {

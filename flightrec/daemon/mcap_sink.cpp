@@ -391,6 +391,7 @@ class McapSink::Impl {
                             const std::string& encoding,
                             uint16_t schema_id) {
     std::lock_guard<std::mutex> lock(registry_mu_);
+    if (schema_id != 0 && schemas_.find(schema_id) == schemas_.end()) return 0;
     for (const auto& kv : channels_) {
       if (kv.second.topic == topic) {
         return kv.first;
@@ -415,6 +416,11 @@ class McapSink::Impl {
     }
     broadcast_channel_live(c);
     return id;
+  }
+
+  bool has_channel(uint16_t channel_id) const {
+    std::lock_guard<std::mutex> lock(registry_mu_);
+    return channels_.find(channel_id) != channels_.end();
   }
 
   bool enqueue_message(uint16_t channel_id,
@@ -1025,6 +1031,10 @@ uint16_t McapSink::register_channel(const std::string& topic,
                                     const std::string& encoding,
                                     uint16_t schema_id) {
   return impl_->register_channel(topic, encoding, schema_id);
+}
+
+bool McapSink::has_channel(uint16_t channel_id) const {
+  return impl_->has_channel(channel_id);
 }
 
 bool McapSink::enqueue_message(uint16_t channel_id,

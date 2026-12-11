@@ -144,7 +144,10 @@ inline constexpr const char* kVehicleTelemetryJson = R"({
     "ai_latency_ms": { "type": "number" },
     "safety_mode": { "type": "string" },
     "envelope_clamped": { "type": "boolean" },
-    "nearest_obstacle_m": { "type": "number" }
+    "nearest_obstacle_m": { "type": "number" },
+    "loop_jitter_us": { "type": "integer" },
+    "log_cost_us": { "type": "integer" },
+    "loop_overruns": { "type": "integer" }
   }
 })";
 

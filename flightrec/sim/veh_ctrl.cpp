@@ -3,7 +3,9 @@
 // physical & deadline bounds, and logs 3D Foxglove SceneUpdate + PoseInFrame +
 // VehicleTelemetry directly to /dev/flightrec.
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -16,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -23,6 +26,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "flightrec/client.hpp"
@@ -52,6 +56,49 @@ constexpr double kAiDeadlineMs = 350.0;
 void print_usage(const char* prog) {
   std::cerr << "Usage: " << prog
             << " [--device <path>] [--udp-port <port>] [--rt-prio <prio>] [--duration-ms <ms>]\n";
+}
+
+constexpr int64_t kPeriodNs = 50'000'000;  // 20 Hz control loop
+
+int64_t mono_ns() {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<int64_t>(ts.tv_sec) * 1'000'000'000LL + ts.tv_nsec;
+}
+
+struct timespec to_timespec(int64_t ns) {
+  struct timespec ts {};
+  ts.tv_sec = static_cast<time_t>(ns / 1'000'000'000LL);
+  ts.tv_nsec = static_cast<long>(ns % 1'000'000'000LL);
+  return ts;
+}
+
+// Samples live in vectors reserved before the loop starts, so recording them never
+// allocates inside the control loop; past the reserve only max and count are kept.
+struct LoopStat {
+  std::vector<uint32_t> samples;
+  uint32_t max_us = 0;
+  uint64_t count = 0;
+
+  void add(uint32_t us) {
+    if (samples.size() < samples.capacity()) samples.push_back(us);
+    max_us = std::max(max_us, us);
+    ++count;
+  }
+  // Nearest-rank percentile, the same definition host/ai_postmortem.py uses.
+  uint32_t pct(double p) {
+    if (samples.empty()) return 0;
+    std::sort(samples.begin(), samples.end());
+    const double n = static_cast<double>(samples.size());
+    const size_t rank = std::max<size_t>(1, static_cast<size_t>(std::ceil(p / 100.0 * n)));
+    return samples[std::min(rank, samples.size()) - 1];
+  }
+};
+
+uint32_t clamp_us(int64_t ns) {
+  if (ns <= 0) return 0;
+  const int64_t us = ns / 1000;
+  return us > 0xFFFFFFFFLL ? 0xFFFFFFFFu : static_cast<uint32_t>(us);
 }
 
 uint64_t steady_ms() {
@@ -149,11 +196,13 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  // Vehicle kinematic state (bicycle model)
+  // Vehicle kinematic state (bicycle model). The vehicle starts stationary and holds
+  // until the planner's first valid command: a controller that drove off on its own
+  // default speed would move a car nobody is steering.
   double x = 0.0, y = 0.0, yaw = 0.0;
-  double speed = 6.0;
+  double speed = 0.0;
   double steer = 0.0;
-  double ai_cmd_speed = 6.0;
+  double ai_cmd_speed = 0.0;
   double ai_cmd_steer = 0.0;
   double ai_latency_ms = 4.0;
   uint64_t last_ai_rx_ms = 0;
@@ -163,13 +212,32 @@ int main(int argc, char** argv) {
 
   const uint64_t start_ms = steady_ms();
   uint32_t seq = 0;
-  constexpr double dt = 0.05;  // 20 Hz control loop
+  constexpr double dt = static_cast<double>(kPeriodNs) / 1e9;
   std::deque<std::pair<double, double>> trail;
 
-  std::cout << "[veh_ctrl] Safety controller active (20 Hz, max_speed="
-            << kMaxSafeSpeedMps << " m/s, ai_deadline=" << kAiDeadlineMs << " ms)\n";
+  // Evidence for "recording never disturbs the control loop": how late each tick
+  // wakes up after its absolute deadline, and how long the tick spends building its
+  // four messages and handing them to /dev/flightrec (a synchronous MsgSend on QNX).
+  const size_t reserve_ticks =
+      duration_ms > 0 ? static_cast<size_t>(duration_ms) / 50 + 2 : 72000;  // 1 h at 20 Hz
+  LoopStat jitter_stat;
+  LoopStat log_cost_stat;
+  jitter_stat.samples.reserve(reserve_ticks);
+  log_cost_stat.samples.reserve(reserve_ticks);
+  uint64_t overruns = 0;
+  uint32_t prev_log_cost_us = 0;
 
+  std::cout << "[veh_ctrl] Safety controller active (20 Hz, max_speed="
+            << kMaxSafeSpeedMps << " m/s, ai_deadline=" << kAiDeadlineMs
+            << " ms); holding the vehicle until the planner's first command\n";
+
+  // Absolute deadlines on CLOCK_MONOTONIC: a relative sleep would add each tick's
+  // work time to the period and drift.
+  int64_t deadline_ns = mono_ns();
   while (!g_stop.load()) {
+    const int64_t woke_ns = mono_ns();
+    const uint32_t jitter_us = clamp_us(woke_ns - deadline_ns);
+    jitter_stat.add(jitter_us);
     const uint64_t loop_start = steady_ms();
     if (duration_ms > 0 && static_cast<int>(loop_start - start_ms) >= duration_ms) {
       break;
@@ -203,7 +271,7 @@ int main(int argc, char** argv) {
                               ? static_cast<double>(loop_start - last_ai_rx_ms)
                               : 0.0;
 
-    std::string safety_mode = "NOMINAL";
+    std::string safety_mode = ever_received_ai ? "NOMINAL" : "AWAIT_PLANNER";
     bool clamped = false;
     double safe_target_speed = ai_cmd_speed;
     double safe_target_steer = ai_cmd_steer;
@@ -263,6 +331,7 @@ int main(int argc, char** argv) {
     trail.emplace_back(x, y);
     if (trail.size() > 80) trail.pop_front();
 
+    const int64_t log_begin_ns = mono_ns();
     const uint64_t ts_ns = flightrec::realtime_now_ns();
     const uint64_t sec = ts_ns / 1000000000ULL;
     const uint64_t nsec = ts_ns % 1000000000ULL;
@@ -299,7 +368,10 @@ int main(int argc, char** argv) {
           << "\"ai_latency_ms\":" << (ever_received_ai ? std::max(ai_latency_ms, age_ms) : 0.0) << ","
           << "\"safety_mode\":\"" << safety_mode << "\","
           << "\"envelope_clamped\":" << (clamped ? "true" : "false") << ","
-          << "\"nearest_obstacle_m\":" << nearest_obs_m
+          << "\"nearest_obstacle_m\":" << nearest_obs_m << ","
+          << "\"loop_jitter_us\":" << jitter_us << ","
+          << "\"log_cost_us\":" << prev_log_cost_us << ","
+          << "\"loop_overruns\":" << overruns
           << "}";
       client.publish_json(ch_telem, seq, oss.str(), ts_ns);
     }
@@ -322,7 +394,9 @@ int main(int argc, char** argv) {
     //    velocity arrow, trajectory LINE_STRIP, and billboard HUD text)
     {
       double r = 0.12, g = 0.85, b = 0.45;  // NOMINAL emerald
-      if (safety_mode == "ENVELOPE_CLAMP") {
+      if (safety_mode == "AWAIT_PLANNER") {
+        r = 0.55; g = 0.62; b = 0.74;       // SLATE: stationary, no planner yet
+      } else if (safety_mode == "ENVELOPE_CLAMP") {
         r = 0.98; g = 0.68; b = 0.12;       // AMBER
       } else if (safety_mode == "SAFE_STOP_FALLBACK") {
         r = 0.95; g = 0.18; b = 0.22;       // CRIMSON
@@ -382,15 +456,34 @@ int main(int argc, char** argv) {
       client.publish_json(ch_scene, seq, oss.str(), ts_ns);
     }
 
+    prev_log_cost_us = clamp_us(mono_ns() - log_begin_ns);
+    log_cost_stat.add(prev_log_cost_us);
+
     ++seq;
-    const uint64_t elapsed = steady_ms() - loop_start;
-    if (elapsed < 50) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(50 - elapsed));
+    deadline_ns += kPeriodNs;
+    const int64_t now_ns = mono_ns();
+    if (now_ns >= deadline_ns) {
+      // Missed at least one whole period: skip the lost ticks instead of running
+      // them back to back, which would only make the next deadline late too.
+      while (deadline_ns <= now_ns) {
+        deadline_ns += kPeriodNs;
+        ++overruns;
+      }
+    }
+    const struct timespec wake = to_timespec(deadline_ns);
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wake, nullptr) == EINTR &&
+           !g_stop.load()) {
     }
   }
 
   ::close(ufd);
   client.disconnect(true);
   std::cout << "[veh_ctrl] Graceful shutdown after " << seq << " ticks.\n";
+  std::cout << "[veh_ctrl] Control loop: " << jitter_stat.count
+            << " ticks at 20 Hz, wake-up jitter p50=" << jitter_stat.pct(50)
+            << " p99=" << jitter_stat.pct(99) << " max=" << jitter_stat.max_us
+            << " us; /dev/flightrec logging p50=" << log_cost_stat.pct(50)
+            << " p99=" << log_cost_stat.pct(99) << " max=" << log_cost_stat.max_us
+            << " us per tick; " << overruns << " overruns\n";
   return EXIT_SUCCESS;
 }

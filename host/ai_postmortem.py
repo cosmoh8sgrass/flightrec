@@ -133,9 +133,12 @@ def parse_sanitizer_report(text: str, arch: Optional[str] = None) -> Optional[Di
 
 _NARRATIVE_SYSTEM = (
     "You are a senior QNX safety & autonomous-systems engineer reviewing a "
-    "post-incident black-box MCAP telemetry summary from a QNX OS 8.0 robot/vehicle. "
+    "post-incident black-box MCAP telemetry summary from a robot/vehicle; recorded_on names the "
+    "OS that made the recording (QNX OS 8.0, or the Linux verification build). "
     "Write a concise 3-5 sentence root-cause narrative citing the exact fault events, "
-    "speed clamp numbers, and QNX kernel isolation outcome. "
+    "speed clamp numbers, and the crash isolation outcome. "
+    "If control_loop is present, say whether recording disturbed the 20 Hz control loop, citing "
+    "its worst wake-up jitter and logging cost after the crash and its missed periods. "
     "If sanitizer_evidence is present, it is the crashed process's own AddressSanitizer "
     "report recovered from the black box: name the memory-error class, the faulting "
     "function/line (or module+offset), and the code fix it points to. "
@@ -153,11 +156,63 @@ def _try_llm_narrative(summary_payload: Dict[str, Any]) -> Tuple[Optional[str], 
     return (text, engine) if text else (None, "deterministic-physics-engine")
 
 
+def _int_field(t: Dict[str, Any], key: str) -> Optional[int]:
+    v = t.get(key)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+        return None
+    return int(v)
+
+
+def control_loop_stats(
+    telemetry: List[Dict[str, Any]], telemetry_ns: List[int], crash_ns: Optional[int]
+) -> Optional[Dict[str, Any]]:
+    """Wake-up jitter and logging cost that veh_ctrl measured on itself, tick by tick.
+
+    Returns None for recordings made before veh_ctrl reported these fields.
+    """
+    rows = [
+        (ns, _int_field(t, "loop_jitter_us"), _int_field(t, "log_cost_us"), _int_field(t, "loop_overruns"))
+        for t, ns in zip(telemetry, telemetry_ns)
+    ]
+    rows = [r for r in rows if r[1] is not None and r[2] is not None]
+    if not rows:
+        return None
+    jitter = sorted(float(r[1]) for r in rows)
+    # log_cost_us is the previous tick's cost, so the first tick's 0 is not a measurement.
+    cost = sorted(float(r[2]) for r in rows[1:]) or [0.0]
+    stats: Dict[str, Any] = {
+        "ticks": len(rows),
+        "period_ms": 50,
+        "jitter_us": {
+            "p50": int(_percentile(jitter, 50)),
+            "p99": int(_percentile(jitter, 99)),
+            "max": int(jitter[-1]),
+        },
+        "log_cost_us": {
+            "p50": int(_percentile(cost, 50)),
+            "p99": int(_percentile(cost, 99)),
+            "max": int(cost[-1]),
+        },
+        "overruns": max((r[3] or 0) for r in rows),
+        "after_crash": None,
+    }
+    if crash_ns is not None:
+        after = [r for r in rows if r[0] >= crash_ns]
+        if after:
+            stats["after_crash"] = {
+                "ticks": len(after),
+                "jitter_us_max": max(r[1] for r in after),
+                "log_cost_us_max": max(r[2] for r in after),
+            }
+    return stats
+
+
 def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
     parsed: ParsedMcap = read_mcap_file(mcap_path)
     topic_by_cid = {cid: ch.topic for cid, ch in parsed.channels.items()}
 
     telemetry: List[Dict[str, Any]] = []
+    telemetry_ns: List[int] = []
     faults: List[Dict[str, Any]] = []
     planner_cmds: List[Dict[str, Any]] = []
     logs: List[Dict[str, Any]] = []
@@ -187,6 +242,7 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
         if topic == "/vehicle/telemetry":
             obj["_rel_s"] = round(rel_s, 3)
             telemetry.append(obj)
+            telemetry_ns.append(msg.log_time)
         elif topic == "/flightrec/faults":
             obj["_rel_s"] = round(rel_s, 3)
             faults.append(obj)
@@ -249,6 +305,8 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
         else None
     )
 
+    control_loop = control_loop_stats(telemetry, telemetry_ns, crash_ns)
+
     # Root-cause classification
     fault_kinds = [f.get("fault_kind", "") for f in faults]
     has_kernel_crash = "KERNEL_DISCONNECT" in fault_kinds
@@ -256,6 +314,12 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
     has_timeout = "HEARTBEAT_TIMEOUT" in fault_kinds
 
     arch = next((m.metadata.get("arch") for m in parsed.metadata if m.metadata.get("arch")), None)
+    recorded_on = next(
+        (m.metadata.get("os") or m.metadata.get("platform") for m in parsed.metadata
+         if m.metadata.get("os") or m.metadata.get("platform")),
+        "an unnamed platform",
+    )
+    on_qnx = "QNX" in recorded_on
     sanitizer_reports: List[Dict[str, Any]] = []
     for lg, lg_ns in zip(logs, log_times_ns):
         text = str(lg.get("message", ""))
@@ -306,8 +370,13 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
     if has_kernel_crash:
         crash_ev = next(f for f in faults if f.get("fault_kind") == "KERNEL_DISCONNECT")
         root_causes.append(
-            f"Abrupt death of '{crash_ev.get('source')}' (pid={crash_ev.get('pid')}) detected via the QNX kernel "
-            f"disconnect at t=+{crash_ev['_rel_s']:.3f}s; "
+            f"Abrupt death of '{crash_ev.get('source')}' (pid={crash_ev.get('pid')}) detected "
+            + (
+                "via the QNX kernel's _PULSE_CODE_DISCONNECT"
+                if on_qnx
+                else "when its connection to the recorder closed (this build's stand-in for QNX's kernel disconnect)"
+            )
+            + f" at t=+{crash_ev['_rel_s']:.3f}s; "
             + (
                 "/dev/flightrec sealed the black box and this file passed every CRC check."
                 if parsed.crc_errors == 0 and parsed.chunks_skipped == 0 and parsed.has_valid_footer
@@ -324,6 +393,21 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
                 else f" (final speed {final_speed:.2f} m/s)."
             )
         )
+    if control_loop is not None:
+        line = (
+            f"veh_ctrl's 20 Hz control loop ran {control_loop['ticks']} ticks with worst wake-up jitter "
+            f"{control_loop['jitter_us']['max']} us and {control_loop['overruns']} missed periods; handing each "
+            f"tick's messages to /dev/flightrec took {control_loop['log_cost_us']['p99']} us at p99 "
+            f"(max {control_loop['log_cost_us']['max']} us)"
+        )
+        after = control_loop.get("after_crash")
+        if after:
+            line += (
+                f". From the crash on, while the recorder sealed and fsync'ed the snapshot, worst jitter was "
+                f"{after['jitter_us_max']} us and worst logging cost {after['log_cost_us_max']} us "
+                f"over {after['ticks']} ticks"
+            )
+        root_causes.append(line + ".")
     if not root_causes:
         root_causes.append("Nominal operation recorded; no safety-envelope violations or process crashes detected.")
 
@@ -350,12 +434,14 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
 
     compact_for_llm = {
         "verdict": verdict,
+        "recorded_on": recorded_on,
         "duration_s": round(duration_s, 3),
         "message_count": len(parsed.messages),
         "peak_ai_cmd_speed_mps": round(peak_ai_speed, 2),
         "peak_enforced_speed_mps": round(peak_actual_speed, 2),
         "final_speed_mps": round(final_speed, 2),
         "time_to_safe_stop_s": time_to_safe_stop_s,
+        "control_loop": control_loop,
         "faults": faults,
         "mode_transitions": transitions,
         "mcap_integrity": {
@@ -379,8 +465,9 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
         if parsed.chunks_unverified:
             crc_note += f", {parsed.chunks_unverified} carried no CRC"
         llm_text = (
-            f"Post-mortem audit verdict: {verdict}. Across {duration_s:.2f}s of QNX 8.0 black-box telemetry "
-            f"({len(parsed.messages)} MCAP messages; {crc_note}), the system recorded {len(faults)} fault event(s). "
+            f"Post-mortem audit verdict: {verdict}. Across {duration_s:.2f}s of black-box telemetry recorded on "
+            f"{recorded_on} ({len(parsed.messages)} MCAP messages; {crc_note}), the system recorded "
+            f"{len(faults)} fault event(s). "
             + " ".join(root_causes)
         )
 
@@ -395,6 +482,8 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
             "ai_speed": round(_num(t.get("ai_cmd_speed_mps")), 2),
             "safe_speed": round(_num(t.get("safe_cmd_speed_mps")), 2),
             "latency_ms": round(_num(t.get("ai_latency_ms")), 1),
+            "jitter_us": t.get("loop_jitter_us"),
+            "log_cost_us": t.get("log_cost_us"),
             "mode": t.get("safety_mode", "NOMINAL"),
         }
         for t in telemetry
@@ -441,6 +530,7 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
             "fallback_frames": fallback_frames,
             "time_to_safe_stop_s": time_to_safe_stop_s,
         },
+        "control_loop": control_loop,
         "verdict": verdict,
         "analysis_engine": engine_used,
         "executive_summary": llm_text,
@@ -454,6 +544,25 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
 
 def _crc_word(ok: Optional[bool]) -> str:
     return "n/a" if ok is None else ("OK" if ok else "MISMATCH")
+
+
+def _control_loop_rows(cl: Optional[Dict[str, Any]]) -> List[str]:
+    if not cl:
+        return []
+    rows = [
+        f"| Control Loop Wake-up Jitter (p50 / p99 / max) | {cl['jitter_us']['p50']} / {cl['jitter_us']['p99']} / "
+        f"{cl['jitter_us']['max']} us over {cl['ticks']} ticks at 20 Hz |",
+        f"| Logging Cost per Tick (p50 / p99 / max) | {cl['log_cost_us']['p50']} / {cl['log_cost_us']['p99']} / "
+        f"{cl['log_cost_us']['max']} us |",
+        f"| Missed Control Periods | {cl['overruns']} |",
+    ]
+    after = cl.get("after_crash")
+    if after:
+        rows.append(
+            f"| Worst Jitter / Logging Cost after the Crash | {after['jitter_us_max']} us / "
+            f"{after['log_cost_us_max']} us over {after['ticks']} ticks |"
+        )
+    return rows
 
 
 def render_markdown_report(report: Dict[str, Any]) -> str:
@@ -495,6 +604,7 @@ def render_markdown_report(report: Dict[str, Any]) -> str:
         f"| Time to Safe Stop after Fallback | {m['time_to_safe_stop_s']} s |",
         f"| Envelope-Clamped Frames | {m['clamped_frames']} |",
         f"| Safe-Stop Fallback Frames | {m['fallback_frames']} |",
+        *_control_loop_rows(report.get("control_loop")),
         "",
         "## Root-Cause Findings",
         "",
@@ -514,7 +624,7 @@ def render_markdown_report(report: Dict[str, Any]) -> str:
             + (f" · **Allocated at:** `{rep['alloc_frame']}`" if rep.get("alloc_frame") else ""),
         ]
         if rep.get("ms_before_disconnect") is not None:
-            lines.append(f"- **Recorded:** {rep['ms_before_disconnect']:.1f} ms before the QNX kernel disconnect")
+            lines.append(f"- **Recorded:** {rep['ms_before_disconnect']:.1f} ms before the kernel disconnect")
         if rep.get("symbolize_hint"):
             lines.append(f"- **Symbolize on the host:** `{rep['symbolize_hint']}`")
         fence = "````" if "```" in rep["excerpt"] else "```"

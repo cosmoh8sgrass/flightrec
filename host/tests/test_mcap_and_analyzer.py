@@ -461,6 +461,37 @@ class TestReaderAndAnalyzerOffline(unittest.TestCase):
         self.assertIn("0.45 \\| clamped", md)  # '|' escaped so the table keeps its columns
 
 
+    def test_18_control_loop_timing_is_summarised_overall_and_after_the_crash(self) -> None:
+        def tick(t_s: float, jitter: int, cost: int, overruns: int = 0) -> tuple:
+            topic, t_ns, payload = _telemetry(t_s, 5.0, 5.0)
+            payload.update(loop_jitter_us=jitter, log_cost_us=cost, loop_overruns=overruns)
+            return topic, t_ns, payload
+
+        path = self._write(build_mcap([[
+            tick(0.0, 10, 0),  # first tick: no previous tick to have measured
+            tick(0.1, 20, 5),
+            tick(0.2, 30, 6),
+            ("/flightrec/faults", 1_250_000_000, {"fault_kind": "KERNEL_DISCONNECT", "source": "ai_planner", "pid": 9}),
+            tick(0.3, 900, 7, overruns=1),
+            tick(0.4, 40, 300, overruns=1),
+        ]]))
+        report = analyze_mcap(path, use_llm=False)
+        cl = report["control_loop"]
+        self.assertEqual(cl["ticks"], 5)
+        self.assertEqual(cl["jitter_us"]["max"], 900)
+        self.assertEqual(cl["log_cost_us"], {"p50": 6, "p99": 300, "max": 300})
+        self.assertEqual(cl["overruns"], 1)
+        self.assertEqual(cl["after_crash"], {"ticks": 2, "jitter_us_max": 900, "log_cost_us_max": 300})
+        self.assertEqual(report["telemetry_series"][3]["jitter_us"], 900)
+        self.assertTrue(any("worst jitter was 900 us" in rc for rc in report["root_causes"]))
+        self.assertIn("| Missed Control Periods | 1 |", render_markdown_report(report))
+
+        # Recordings from before veh_ctrl measured itself carry no such fields.
+        old = analyze_mcap(self._write(build_mcap([[_telemetry(0.0, 5.0, 5.0)]])), use_llm=False)
+        self.assertIsNone(old["control_loop"])
+        self.assertNotIn("Control Loop", render_markdown_report(old))
+
+
 class TestBridgeOffline(unittest.TestCase):
     @staticmethod
     async def _handshake(port: int) -> tuple:

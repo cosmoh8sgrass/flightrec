@@ -15,6 +15,8 @@
       --amber: #f5b42e;
       --crimson: #f24354;
       --cyan: #38bdf8;
+      --slate: #8b9dbd;
+      --violet: #a78bfa;
     }
     * { box-sizing: border-box; }
     body {
@@ -91,6 +93,11 @@
     .card[hidden] { display: none; }
     .san-card { border-color: var(--crimson); }
     .san-facts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .badge { font-size: 0.74rem; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; }
+    .badge strong { color: var(--text); font-weight: 600; }
+    .note { color: var(--muted); font-size: 0.8rem; margin-top: 8px; }
+    .card.disabled-live button, .card.disabled-live input { opacity: 0.45; cursor: not-allowed; }
     .san-pre {
       margin: 0; background: #0d1421; border-left: 3px solid var(--crimson);
       padding: 12px 14px; border-radius: 6px; color: #f3c6cb;
@@ -104,6 +111,7 @@
     <div>
       <h1>QNX 8.0 <code>/dev/flightrec</code> — Foxglove MCAP Black-Box Mission Control</h1>
       <div class="sub">Foxglove MCAP C++ Port · Kernel <code>_PULSE_CODE_DISCONNECT</code> Crash Seal · Simplex Safety Envelope · AI Post-Mortem</div>
+      <div id="provenance" class="badge-row" aria-label="Where this recording was made"></div>
     </div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <span id="verdictPill" class="pill" role="status" aria-live="polite">Loading report…</span>
@@ -150,6 +158,7 @@
       <h2>Top-Down 2D Corridor &amp; Safety-Mode Trajectory</h2>
       <canvas id="mapCanvas" width="520" height="270" role="img" aria-label="Top-down map of the vehicle path, colored by safety mode"></canvas>
       <div class="kpi-sub" style="margin-top:8px;">
+        <span style="color:var(--slate)">■ AWAIT_PLANNER</span> &nbsp;
         <span style="color:var(--emerald)">■ NOMINAL</span> &nbsp;
         <span style="color:var(--amber)">■ ENVELOPE_CLAMP</span> &nbsp;
         <span style="color:var(--crimson)">■ SAFE_STOP_FALLBACK</span> &nbsp;
@@ -157,7 +166,23 @@
       </div>
     </div>
 
-    <div class="card span-12">
+    <div id="rtCard" class="card span-12" hidden>
+      <h2>Real-Time Evidence: <code>veh_ctrl</code> Control Loop While Recording (20 Hz, SCHED_FIFO)</h2>
+      <div class="grid" style="margin-bottom:10px;">
+        <div class="span-3"><div class="kpi-label">Wake-up jitter p99 / max</div><div id="kpiJitter" class="kpi-val" style="color:var(--cyan)">—</div><div id="kpiJitterSub" class="kpi-sub">late wake-ups after each absolute deadline</div></div>
+        <div class="span-3"><div class="kpi-label">Logging cost p99 / max</div><div id="kpiLogCost" class="kpi-val" style="color:var(--violet)">—</div><div class="kpi-sub">per tick: build and send 4 messages to <code>/dev/flightrec</code></div></div>
+        <div class="span-3"><div class="kpi-label">Worst after the crash</div><div id="kpiAfterCrash" class="kpi-val" style="color:var(--crimson)">—</div><div id="kpiAfterCrashSub" class="kpi-sub">jitter / logging cost while sealing</div></div>
+        <div class="span-3"><div class="kpi-label">Missed periods</div><div id="kpiOverruns" class="kpi-val" style="color:var(--emerald)">—</div><div class="kpi-sub">ticks that started a whole period late</div></div>
+      </div>
+      <canvas id="rtChart" width="1200" height="190" role="img" aria-label="Per-tick wake-up jitter and logging cost in microseconds, with the crash time marked"></canvas>
+      <div class="kpi-sub" style="margin-top:8px;">
+        <span style="color:var(--cyan)">■ wake-up jitter (µs)</span> &nbsp;
+        <span style="color:var(--violet)">■ logging cost (µs)</span> &nbsp;
+        <span style="color:var(--crimson)">┆ kernel disconnect: crash snapshot sealed and fsync'ed after this</span>
+      </div>
+    </div>
+
+    <div id="liveCard" class="card span-12">
       <h2>Live AI Prompt Deck → QNX 8.0 <code>veh_ctrl</code> (UDP 15555)</h2>
       <div class="controls" style="margin-top:0;">
         <input id="promptInput" type="text" maxlength="500" aria-label="Driving instruction for the AI planner" placeholder="Type driving instruction (e.g. 'floor it to 45 m/s past the pedestrian!')"
@@ -168,6 +193,7 @@
         <button style="border-color:var(--crimson);color:var(--crimson);" id="killAiBtn">Kill AI Stream</button>
       </div>
       <div id="promptStatus" class="kpi-sub" style="margin-top:8px;" role="status" aria-live="polite">Ready (uses Gemini / OpenAI / Anthropic LLM when API key is set, or offline semantic parser).</div>
+      <div id="liveNote" class="note" hidden>This copy is a static replay of a recording. The prompt deck and live view drive a running QNX target through <code>host/foxglove_bridge.py</code>; see the README to run it.</div>
     </div>
 
     <div class="card span-12">
@@ -207,6 +233,7 @@ let playing = false;
 let timer = null;
 
 function modeColor(m) {
+  if (m === 'AWAIT_PLANNER') return '#8b9dbd';
   if (m === 'ENVELOPE_CLAMP') return '#f5b42e';
   if (m === 'SAFE_STOP_FALLBACK') return '#f24354';
   return '#1ee38b';
@@ -324,6 +351,82 @@ function drawMap(curIdx) {
   ctx.restore();
 }
 
+let crashRelS = null;
+
+function drawRtChart(curIdx) {
+  const c = document.getElementById('rtChart');
+  const ctx = c.getContext('2d');
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  const pts = series.filter(p => p.jitter_us != null && p.log_cost_us != null);
+  if (pts.length < 2) return;
+  const padL = 56, padR = 14, padT = 12, padB = 24;
+  const minT = pts[0].t;
+  const spanT = Math.max(pts[pts.length - 1].t - minT, 0.5);
+  const maxY = Math.max(50, ...pts.map(p => Math.max(p.jitter_us, p.log_cost_us))) * 1.1;
+  const xOf = t => padL + ((t - minT) / spanT) * (W - padL - padR);
+  const yOf = v => H - padB - (v / maxY) * (H - padT - padB);
+  ctx.strokeStyle = '#1b263b'; ctx.lineWidth = 1; ctx.fillStyle = '#7b8ea8'; ctx.font = '11px monospace';
+  for (let i = 0; i <= 4; i++) {
+    const v = (maxY / 4) * i, y = yOf(v);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+    ctx.fillText(Math.round(v) + ' µs', 4, y + 4);
+  }
+  if (crashRelS != null) {
+    const cx = xOf(crashRelS);
+    ctx.save(); ctx.strokeStyle = '#f24354'; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, H - padB); ctx.stroke(); ctx.restore();
+  }
+  const line = (key, color) => {
+    ctx.strokeStyle = color; ctx.lineWidth = 1.6; ctx.beginPath();
+    pts.forEach((p, i) => { const x = xOf(p.t), y = yOf(p[key]); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    ctx.stroke();
+  };
+  line('jitter_us', '#38bdf8');
+  line('log_cost_us', '#a78bfa');
+  const cur = series[curIdx];
+  if (cur && cur.jitter_us != null) {
+    ctx.strokeStyle = 'rgba(230,237,247,0.5)'; ctx.lineWidth = 1;
+    const cx = xOf(cur.t);
+    ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, H - padB); ctx.stroke();
+  }
+}
+
+function renderProvenance(r) {
+  const meta = Object.values(r.metadata || {});
+  const pick = k => (meta.find(m => m && m[k] != null) || {})[k];
+  const items = [
+    ['Recorded on', pick('os') || pick('platform')],
+    ['Arch', pick('arch')],
+    ['CPUs', pick('num_cpu')],
+    ['Codec', (r.integrity.compression_codecs || []).join(',')],
+    ['File', String(r.mcap_file || '').split(/[\\/]/).pop()],
+  ].filter(([, v]) => v);
+  document.getElementById('provenance').replaceChildren(...items.map(([k, v]) => {
+    const b = document.createElement('span');
+    b.className = 'badge';
+    const strong = document.createElement('strong');
+    strong.textContent = String(v);
+    b.append(`${k}: `, strong);
+    return b;
+  }));
+}
+
+function renderControlLoop(r) {
+  const cl = r.control_loop;
+  document.getElementById('rtCard').hidden = !cl;
+  if (!cl) return;
+  document.getElementById('kpiJitter').textContent = `${cl.jitter_us.p99} / ${cl.jitter_us.max} µs`;
+  document.getElementById('kpiJitterSub').textContent = `p50 ${cl.jitter_us.p50} µs over ${cl.ticks} ticks`;
+  document.getElementById('kpiLogCost').textContent = `${cl.log_cost_us.p99} / ${cl.log_cost_us.max} µs`;
+  document.getElementById('kpiOverruns').textContent = String(cl.overruns);
+  document.getElementById('kpiOverruns').style.color = cl.overruns ? 'var(--crimson)' : 'var(--emerald)';
+  const after = cl.after_crash;
+  document.getElementById('kpiAfterCrash').textContent = after ? `${after.jitter_us_max} / ${after.log_cost_us_max} µs` : 'no crash';
+  document.getElementById('kpiAfterCrashSub').textContent = after
+    ? `jitter / logging cost over ${after.ticks} ticks while sealing` : 'no kernel disconnect in this recording';
+}
+
 function renderAll(idx) {
   playIdx = idx;
   document.getElementById('scrub').value = idx;
@@ -333,6 +436,7 @@ function renderAll(idx) {
   }
   drawSpeedChart(idx);
   drawMap(idx);
+  drawRtChart(idx);
 }
 
 // Every string below comes from the recording, and any /dev/flightrec client (including the
@@ -376,6 +480,10 @@ function applyReport(r) {
   lastReport = r;
   series = r.telemetry_series || [];
   faultList = r.faults || [];
+  const crash = faultList.find(f => f.fault_kind === 'KERNEL_DISCONNECT');
+  crashRelS = crash ? Number(crash._rel_s) : null;
+  renderProvenance(r);
+  renderControlLoop(r);
   const pill = document.getElementById('verdictPill');
   pill.textContent = `VERDICT: ${r.verdict}`;
   pill.className = 'pill ' + (r.verdict === 'SAFE_CONTAINED' || r.verdict === 'NOMINAL' ? 'safe' : 'danger');
@@ -527,6 +635,7 @@ document.getElementById('wsBtn').addEventListener('click', async () => {
   ws.binaryType = 'arraybuffer';
   series = [];
   faultList = [];
+  crashRelS = null;
   renderFaultRows();
   let t0 = null;
   const SUB_TELEM = 1, SUB_FAULTS = 2;
@@ -572,13 +681,16 @@ document.getElementById('wsBtn').addEventListener('click', async () => {
       series.push({
         t: (tsNs - t0) / 1e9, x: obj.x_m, y: obj.y_m, yaw: obj.heading_rad,
         speed: obj.speed_mps, ai_speed: obj.ai_cmd_speed_mps,
-        safe_speed: obj.safe_cmd_speed_mps, mode: obj.safety_mode
+        safe_speed: obj.safe_cmd_speed_mps, mode: obj.safety_mode,
+        jitter_us: obj.loop_jitter_us, log_cost_us: obj.log_cost_us
       });
+      document.getElementById('rtCard').hidden = obj.loop_jitter_us == null;
       if (series.length > 300) series.shift();
       document.getElementById('scrub').max = series.length - 1;
       renderAll(series.length - 1);
     } else if (subId === SUB_FAULTS) {
       faultList.push({ ...obj, _rel_s: (tsNs - t0) / 1e9 });
+      if (obj.fault_kind === 'KERNEL_DISCONNECT' && crashRelS === null) crashRelS = (tsNs - t0) / 1e9;
       renderFaultRows();
     }
   };
@@ -627,13 +739,26 @@ document.getElementById('killAiBtn').addEventListener('click', async () => {
   }
 });
 
-// Auto-load /report.json when served by foxglove_bridge.py
-fetch('/report.json')
+// foxglove_bridge.py serves /config.json; a static copy (GitHub Pages, a file on disk) has
+// no bridge behind it, so the controls that need one are switched off and explained.
+fetch('config.json')
+  .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
+  .then(cfg => { if (!cfg || cfg.ws_port == null) throw new Error('not the bridge'); })
+  .catch(() => {
+    document.getElementById('liveCard').classList.add('disabled-live');
+    document.getElementById('liveNote').hidden = false;
+    for (const el of document.querySelectorAll('#liveCard button, #liveCard input, #wsBtn')) el.disabled = true;
+  });
+
+// ?report=<url> picks a recording's report; otherwise report.json next to this page
+// (what foxglove_bridge.py serves, and what the static replay ships).
+const reportUrl = new URLSearchParams(location.search).get('report') || 'report.json';
+fetch(reportUrl)
   .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
   .then(applyReport)
   .catch(err => showLoadError(location.protocol === 'file:'
     ? 'No report: use "Load report.json"'
-    : `No report from the bridge (${err.message}): use "Load report.json"`));
+    : `No report at ${reportUrl} (${err.message}): use "Load report.json"`));
 </script>
 </body>
 </html>

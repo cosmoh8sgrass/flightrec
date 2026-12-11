@@ -348,6 +348,43 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertNotEqual(second.returncode, 0)
         self.assertIn("UDP bind", out)
 
+    def test_controller_holds_until_the_planner_and_reports_loop_timing(self) -> None:
+        d = self.start().wait_ready()
+        port = free_port(socket.SOCK_DGRAM)
+        veh = subprocess.Popen(
+            [binary("veh_ctrl"), "--device", str(d.sock), "--udp-port", str(port), "--duration-ms", "3000"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(lambda: veh.poll() is None and (veh.kill(), veh.wait()))
+        time.sleep(1.5)  # no planner yet: the vehicle must not move
+        cmd = struct.Struct("<IIQddd")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            for seq in range(10):  # a planner at 20 Hz for 0.5 s, then gone
+                udp.sendto(cmd.pack(0x4149434D, seq, time.time_ns(), 5.0, 0.0, 0.9), ("127.0.0.1", port))
+                time.sleep(0.05)
+        out, _ = veh.communicate(timeout=10)
+        self.assertEqual(veh.returncode, 0, out)
+        self.assertEqual(d.stop(), 0)
+        self.assertRegex(out, r"Control loop: \d+ ticks at 20 Hz, wake-up jitter p50=\d+ p99=\d+ max=\d+ us; "
+                              r"/dev/flightrec logging p50=\d+ p99=\d+ max=\d+ us per tick; \d+ overruns")
+
+        live = read_mcap_file(next(d.out.glob("flightrec_live_*.mcap")))
+        topic = {cid: ch.topic for cid, ch in live.channels.items()}
+        telem = [json.loads(m.data) for m in sorted(live.messages, key=lambda m: m.log_time)
+                 if topic[m.channel_id] == "/vehicle/telemetry"]
+        waiting = [t for t in telem if t["safety_mode"] == "AWAIT_PLANNER"]
+        self.assertGreaterEqual(len(waiting), 20, "about 1.5 s of ticks before the first command")
+        self.assertEqual(telem[0]["safety_mode"], "AWAIT_PLANNER")
+        self.assertTrue(all(t["speed_mps"] == 0.0 for t in waiting), waiting[:3])
+        self.assertTrue(any(t["speed_mps"] > 0.0 for t in telem), "the first command must release the hold")
+        self.assertIn("SAFE_STOP_FALLBACK", {t["safety_mode"] for t in telem}, "planner went silent")
+        for t in telem:
+            self.assertIsInstance(t["loop_jitter_us"], int)
+            self.assertIsInstance(t["log_cost_us"], int)
+            self.assertIsInstance(t["loop_overruns"], int)
+        faults = [json.loads(m.data) for m in live.messages if topic[m.channel_id] == "/flightrec/faults"]
+        self.assertEqual([f["fault_kind"] for f in faults], ["HEARTBEAT_TIMEOUT"],
+                         "waiting for a planner that has not started is not a fault")
+
     def test_compression_label_matches_the_file(self) -> None:
         bad = self.start("--compression", "lz5", sock=self.tmp / "bad.sock", out=self.tmp / "bad")
         self.assertEqual(bad.exit_code_within(5), 1)

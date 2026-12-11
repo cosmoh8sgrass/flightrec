@@ -173,6 +173,15 @@ fi
 wait $VPID
 wait $PPID_S
 
+# veh_ctrl measures its own 20 Hz loop on QNX: wake-up jitter and the cost of logging
+# each tick into /dev/flightrec, through the crash and the snapshot seal.
+echo "=== veh_ctrl control loop on QNX ==="
+if ! grep "Control loop:" /tmp/qnx_recordings_asan/veh.log; then
+  cat /tmp/qnx_recordings_asan/veh.log
+  echo "ERROR: veh_ctrl did not report its control-loop timing"
+  exit 1
+fi
+
 echo "=== cat /dev/flightrec ==="
 cat /dev/flightrec
 echo "=== flightrec_ctl status ==="
@@ -242,6 +251,7 @@ python3 "${REPO_ROOT}/host/ai_postmortem.py" "${LIVE_LOCAL}" --no-llm --strict \
   --json-out "${LOCAL_ASAN_OUT}/report.json" \
   --md-out "${LOCAL_ASAN_OUT}/report.md"
 grep -q "SAFE_CONTAINED" "${LOCAL_ASAN_OUT}/report.md"
+grep "Control Loop\|Logging Cost\|Missed Control\|after the Crash" "${LOCAL_ASAN_OUT}/report.md"
 echo "[OK] Unified ASan -> _PULSE_CODE_DISCONNECT -> /dev/flightrec -> CRC32 -> SAFE_CONTAINED verified!"
 
 echo "=== ASan report recovered from the sealed crash snapshot ==="

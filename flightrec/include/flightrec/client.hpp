@@ -48,6 +48,7 @@ class Client {
     if (fd_ >= 0) {
       return true;
     }
+    link_lost_ = false;
 #if defined(__QNX__) || defined(__QNXNTO__)
     const std::string path =
         device_path.empty() ? FLIGHTREC_DEVICE_PATH : device_path;
@@ -92,6 +93,11 @@ class Client {
   }
 
   bool is_connected() const { return fd_ >= 0; }
+
+  // True once the connection itself broke (the daemon died or restarted), as opposed
+  // to the daemon refusing one request. A lost connection never recovers: disconnect(false),
+  // then connect() and register again.
+  bool link_lost() const { return link_lost_; }
 
   bool register_client(const std::string& name,
                        flightrec_criticality_t criticality,
@@ -172,6 +178,7 @@ class Client {
     iov[1].iov_base = const_cast<void*>(data);
     iov[1].iov_len = len;
     ssize_t wr = ::writev(fd_, iov, len > 0 ? 2 : 1);
+    if (wr < 0) note_qnx_error(errno);
     return wr == static_cast<ssize_t>(total);
 #else
     flightrec_posix_frame_t frame {};
@@ -265,6 +272,7 @@ class Client {
       ssize_t n = ::read(fd_, buf, sizeof(buf));
       if (n < 0) {
         if (errno == EINTR) continue;
+        note_qnx_error(errno);
         return false;
       }
       if (n == 0) break;
@@ -298,6 +306,7 @@ class Client {
     }
 #if defined(__QNX__) || defined(__QNXNTO__)
     int rc = ::devctl(fd_, static_cast<int>(cmd), data, len, nullptr);
+    note_qnx_error(rc);  // devctl() returns the error number instead of setting errno
     return rc == EOK;
 #else
     flightrec_posix_frame_t frame {};
@@ -331,7 +340,15 @@ class Client {
 #endif
   }
 
-#if !defined(__QNX__) && !defined(__QNXNTO__)
+#if defined(__QNX__) || defined(__QNXNTO__)
+  // MsgSend() reports a server that died with ESRCH, and a connection whose
+  // channel is gone with EBADF; any other error is one refused request.
+  void note_qnx_error(int err) {
+    if (err == ESRCH || err == EBADF) link_lost_ = true;
+  }
+#else
+  // A short read or write leaves the stream out of step, so the link is lost
+  // even if the daemon is still running.
   bool write_all(const void* buf, size_t len) {
     const auto* p = static_cast<const uint8_t*>(buf);
     size_t sent = 0;
@@ -339,6 +356,7 @@ class Client {
       ssize_t n = ::send(fd_, p + sent, len - sent, MSG_NOSIGNAL);
       if (n <= 0) {
         if (n < 0 && errno == EINTR) continue;
+        link_lost_ = true;
         return false;
       }
       sent += static_cast<size_t>(n);
@@ -353,6 +371,7 @@ class Client {
       ssize_t n = ::recv(fd_, p + got, len - got, 0);
       if (n <= 0) {
         if (n < 0 && errno == EINTR) continue;
+        link_lost_ = true;
         return false;
       }
       got += static_cast<size_t>(n);
@@ -363,6 +382,7 @@ class Client {
 
   int fd_ = -1;
   bool registered_ = false;
+  bool link_lost_ = false;
   uint32_t client_id_ = 0;
 };
 

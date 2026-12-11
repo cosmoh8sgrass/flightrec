@@ -108,6 +108,8 @@
     .badge { font-size: 0.74rem; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; }
     .badge strong { color: var(--text); font-weight: 600; }
     .note { color: var(--muted); font-size: 0.8rem; margin-top: 8px; }
+    .offline-banner { border-color: var(--crimson); background: #2a1016; color: #ffd6da; font-size: 0.92rem; }
+    .offline-banner strong { color: var(--crimson); margin-right: 6px; }
     .card.disabled-live button, .card.disabled-live input { opacity: 0.45; cursor: not-allowed; }
     .code-pre {
       margin: 0; background: #0d1421; border-left: 3px solid var(--slate); border-radius: 6px;
@@ -143,6 +145,9 @@
   </header>
 
   <main class="grid" aria-busy="true">
+    <div id="bbBanner" class="card span-12 offline-banner" role="alert" hidden>
+      <strong id="bbBannerTitle">Black box offline.</strong><span id="bbBannerMsg"></span>
+    </div>
     <div class="card span-3">
       <div class="kpi-label">MCAP Integrity</div>
       <div id="kpiIntegrity" class="kpi-val">—</div>
@@ -437,8 +442,20 @@ function renderProvenance(r) {
   }));
 }
 
+// A black box that is not recording must be impossible to miss: one banner, shown both
+// for a live outage (bridge status) and for a saved report whose evidence has a hole.
+function setBlackboxBanner(title, msg) {
+  document.getElementById('bbBanner').hidden = !title;
+  document.getElementById('bbBannerTitle').textContent = title || '';
+  document.getElementById('bbBannerMsg').textContent = msg || '';
+}
+
 function renderControlLoop(r) {
   const cl = r.control_loop;
+  const bb = cl && cl.blackbox;
+  setBlackboxBanner(bb ? 'Recording has a hole.' : null, bb
+    ? `veh_ctrl lost /dev/flightrec ${bb.outages} time(s) and kept driving; ${bb.unrecorded_ticks} control ticks (${(bb.unrecorded_ticks * 0.05).toFixed(1)} s) were not recorded.`
+    : null);
   document.getElementById('rtCard').hidden = !cl;
   if (!cl) return;
   document.getElementById('kpiJitter').textContent = `${cl.jitter_us.p99} / ${cl.jitter_us.max} µs`;
@@ -689,6 +706,7 @@ document.getElementById('wsBtn').addEventListener('click', async () => {
   faultList = [];
   crashRelS = null;
   renderFaultRows();
+  setBlackboxBanner(null);
   let t0 = null;
   const SUB_TELEM = 1, SUB_FAULTS = 2;
   ws.onopen = () => {
@@ -715,6 +733,10 @@ document.getElementById('wsBtn').addEventListener('click', async () => {
           if (ch.topic === '/flightrec/faults') subs.push({ id: SUB_FAULTS, channelId: ch.id });
         }
         if (subs.length) ws.send(JSON.stringify({ op: 'subscribe', subscriptions: subs }));
+      } else if (m.op === 'status' && m.id === 'blackbox-offline') {
+        setBlackboxBanner('Black box offline.', String(m.message ?? ''));
+      } else if (m.op === 'removeStatus' && (m.statusIds || []).includes('blackbox-offline')) {
+        setBlackboxBanner(null);
       }
       return;
     }

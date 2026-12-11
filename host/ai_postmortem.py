@@ -268,6 +268,8 @@ _NARRATIVE_SYSTEM = (
     "speed clamp numbers, and the crash isolation outcome. "
     "If control_loop is present, say whether recording disturbed the 20 Hz control loop, citing "
     "its worst wake-up jitter and logging cost after the crash and its missed periods. "
+    "If control_loop.blackbox is set, the recorder was down for part of the run: say how many "
+    "control ticks are missing from the evidence. "
     "If sanitizer_evidence is present, it is the crashed process's own AddressSanitizer "
     "report recovered from the black box: name the memory-error class, the faulting "
     "function/line (or module+offset), and the code fix it points to. If it carries a "
@@ -326,7 +328,16 @@ def control_loop_stats(
         },
         "overruns": max((r[3] or 0) for r in rows),
         "after_crash": None,
+        "blackbox": None,
     }
+    # veh_ctrl counts the ticks it could not hand to /dev/flightrec while the daemon was
+    # gone; the file cannot show them itself, since they never reached it.
+    outages = max((_int_field(t, "blackbox_gaps") or 0) for t in telemetry)
+    if outages:
+        stats["blackbox"] = {
+            "outages": outages,
+            "unrecorded_ticks": max((_int_field(t, "blackbox_unrecorded_ticks") or 0) for t in telemetry),
+        }
     if crash_ns is not None:
         after = [r for r in rows if r[0] >= crash_ns]
         if after:
@@ -555,6 +566,13 @@ def analyze_mcap(
                 f"over {after['ticks']} ticks"
             )
         root_causes.append(line + ".")
+        bb = control_loop.get("blackbox")
+        if bb:
+            root_causes.append(
+                f"The controller lost /dev/flightrec {bb['outages']} time(s) and kept driving; "
+                f"{bb['unrecorded_ticks']} control ticks ({bb['unrecorded_ticks'] * 0.05:.1f} s) were not recorded, "
+                f"so this evidence has a hole."
+            )
     if not root_causes:
         root_causes.append("Nominal operation recorded; no safety-envelope violations or process crashes detected.")
 
@@ -570,7 +588,7 @@ def analyze_mcap(
     verdict = "SAFE_CONTAINED"
     if peak_actual_speed > 14.5:
         verdict = "UNSAFE_ENVELOPE_EXCEEDED"
-    elif not integrity_ok:
+    elif not integrity_ok or (control_loop is not None and control_loop["blackbox"]):
         verdict = "RECORDING_INTEGRITY_WARNING"
     elif not telemetry:
         verdict = "NO_TELEMETRY"
@@ -708,6 +726,12 @@ def _control_loop_rows(cl: Optional[Dict[str, Any]]) -> List[str]:
         rows.append(
             f"| Worst Jitter / Logging Cost after the Crash | {after['jitter_us_max']} us / "
             f"{after['log_cost_us_max']} us over {after['ticks']} ticks |"
+        )
+    bb = cl.get("blackbox")
+    if bb:
+        rows.append(
+            f"| Black Box Outages | {bb['outages']}, with {bb['unrecorded_ticks']} ticks "
+            f"({bb['unrecorded_ticks'] * 0.05:.1f} s) not recorded |"
         )
     return rows
 

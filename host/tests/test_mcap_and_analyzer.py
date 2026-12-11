@@ -494,6 +494,24 @@ class TestReaderAndAnalyzerOffline(unittest.TestCase):
         old = analyze_mcap(self._write(build_mcap([[_telemetry(0.0, 5.0, 5.0)]])), use_llm=False)
         self.assertIsNone(old["control_loop"])
         self.assertNotIn("Control Loop", render_markdown_report(old))
+        self.assertIsNone(report["control_loop"]["blackbox"], "no outage in that recording")
+
+    def test_20_recorder_outage_is_reported_as_missing_evidence(self) -> None:
+        def tick(t_s: float, gaps: int, unrecorded: int) -> tuple:
+            topic, t_ns, payload = _telemetry(t_s, 5.0, 5.0)
+            payload.update(loop_jitter_us=10, log_cost_us=5, loop_overruns=0,
+                           blackbox_gaps=gaps, blackbox_unrecorded_ticks=unrecorded)
+            return topic, t_ns, payload
+
+        # veh_ctrl came back to a restarted daemon: the new file starts after the hole.
+        path = self._write(build_mcap([[tick(0.0, 1, 42), tick(0.05, 1, 42)]]))
+        report = analyze_mcap(path, use_llm=False)
+        self.assertEqual(report["control_loop"]["blackbox"], {"outages": 1, "unrecorded_ticks": 42})
+        self.assertEqual(report["verdict"], "RECORDING_INTEGRITY_WARNING")
+        self.assertTrue(any("42 control ticks (2.1 s) were not recorded" in rc for rc in report["root_causes"]),
+                        report["root_causes"])
+        self.assertIn("| Black Box Outages | 1, with 42 ticks (2.1 s) not recorded |",
+                      render_markdown_report(report))
 
 
     def test_19_faulting_code_is_quoted_only_from_the_checkout(self) -> None:
@@ -583,6 +601,49 @@ class TestBridgeOffline(unittest.TestCase):
                 op, data = await asyncio.wait_for(read_ws_frame(reader), 2)  # type: ignore[misc]
                 self.assertEqual((op, data), (0x8, struct.pack("!H", 1000)))
                 writer.close()
+
+        asyncio.run(_run())
+
+    def test_21_viewers_are_told_when_the_recorder_feed_drops_and_returns(self) -> None:
+        async def _run() -> None:
+            mirror_conns: list = []
+
+            async def fake_mirror(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                mirror_conns.append(writer)
+
+            mirror = await asyncio.start_server(fake_mirror, "127.0.0.1", 0)
+            mirror_port = mirror.sockets[0].getsockname()[1]
+            bridge = FoxgloveBridgeServer("127.0.0.1", 0)
+            srv = await asyncio.start_server(bridge.handle_ws_connection, "127.0.0.1", 0)
+            port = srv.sockets[0].getsockname()[1]
+            pump = asyncio.create_task(bridge.pump_live_qnx_tcp("127.0.0.1", mirror_port))
+            try:
+                reader, writer = await self._handshake(port)
+                await read_ws_frame(reader)  # serverInfo
+                while not mirror_conns:
+                    await asyncio.sleep(0.02)
+
+                mirror_conns.pop().close()  # the daemon died
+                _, data = await asyncio.wait_for(read_ws_frame(reader), 3)  # type: ignore[misc]
+                status = json.loads(data)
+                self.assertEqual((status["op"], status["level"], status["id"]), ("status", 2, "blackbox-offline"))
+                self.assertIn("recorder may be down", status["message"])
+
+                # A viewer that joins during the outage is told as well.
+                late_reader, late_writer = await self._handshake(port)
+                await read_ws_frame(late_reader)  # serverInfo
+                _, data = await asyncio.wait_for(read_ws_frame(late_reader), 3)  # type: ignore[misc]
+                self.assertEqual(json.loads(data)["id"], "blackbox-offline")
+
+                # The pump retries after 1 s and the mirror accepts again.
+                _, data = await asyncio.wait_for(read_ws_frame(reader), 4)  # type: ignore[misc]
+                self.assertEqual(json.loads(data), {"op": "removeStatus", "statusIds": ["blackbox-offline"]})
+                writer.close()
+                late_writer.close()
+            finally:
+                pump.cancel()
+                srv.close()
+                mirror.close()
 
         asyncio.run(_run())
 

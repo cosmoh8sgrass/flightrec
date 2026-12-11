@@ -108,6 +108,47 @@ uint64_t steady_ms() {
           .count());
 }
 
+struct Channels {
+  uint16_t tf = 0, pose = 0, scene = 0, telem = 0;
+};
+
+const std::string kNoDaemon = "Could not connect to /dev/flightrec";
+
+// Connects, registers and declares the four channels; on failure leaves the client
+// closed and says why. Used at start and again after the daemon comes back.
+bool attach(flightrec::Client& client, const std::string& device_path, Channels& ch,
+            std::string& why) {
+  namespace s = flightrec::schemas;
+  client.disconnect(false);
+  if (!client.connect(device_path)) {
+    why = kNoDaemon;
+    return false;
+  }
+  if (!client.register_client("veh_ctrl", FLIGHTREC_CRIT_SAFETY_CTRL, 2000)) {
+    why = "/dev/flightrec rejected the client registration";
+    client.disconnect(false);
+    return false;
+  }
+  const uint16_t tf = client.register_schema(s::kFoxgloveFrameTransformName, "jsonschema",
+                                             s::kFoxgloveFrameTransformJson);
+  const uint16_t pose = client.register_schema(s::kFoxglovePoseInFrameName, "jsonschema",
+                                               s::kFoxglovePoseInFrameJson);
+  const uint16_t scene = client.register_schema(s::kFoxgloveSceneUpdateName, "jsonschema",
+                                                s::kFoxgloveSceneUpdateJson);
+  const uint16_t telem = client.register_schema(s::kVehicleTelemetryName, "jsonschema",
+                                                s::kVehicleTelemetryJson);
+  ch.tf = client.register_channel("/tf", "json", tf);
+  ch.pose = client.register_channel("/vehicle/pose", "json", pose);
+  ch.scene = client.register_channel("/scene/ego", "json", scene);
+  ch.telem = client.register_channel("/vehicle/telemetry", "json", telem);
+  if (ch.tf == 0 || ch.pose == 0 || ch.scene == 0 || ch.telem == 0) {
+    why = "Could not register its channels with /dev/flightrec";
+    client.disconnect(false);
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -142,38 +183,17 @@ int main(int argc, char** argv) {
 #endif
 
   flightrec::Client client;
+  Channels ch;
+  std::string why;
+  bool attached = false;
   for (int attempt = 0; attempt < 30 && !g_stop.load(); ++attempt) {
-    if (client.connect(device_path)) break;
+    attached = attach(client, device_path, ch, why);
+    // Only a missing daemon is worth waiting for; a refusal will not change.
+    if (attached || why != kNoDaemon) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
-  if (!client.is_connected()) {
-    std::cerr << "[veh_ctrl] Could not connect to /dev/flightrec\n";
-    return EXIT_FAILURE;
-  }
-
-  if (!client.register_client("veh_ctrl", FLIGHTREC_CRIT_SAFETY_CTRL, 2000)) {
-    std::cerr << "[veh_ctrl] /dev/flightrec rejected the client registration\n";
-    return EXIT_FAILURE;
-  }
-  uint16_t tf_schema = client.register_schema(
-      flightrec::schemas::kFoxgloveFrameTransformName, "jsonschema",
-      flightrec::schemas::kFoxgloveFrameTransformJson);
-  uint16_t pose_schema = client.register_schema(
-      flightrec::schemas::kFoxglovePoseInFrameName, "jsonschema",
-      flightrec::schemas::kFoxglovePoseInFrameJson);
-  uint16_t scene_schema = client.register_schema(
-      flightrec::schemas::kFoxgloveSceneUpdateName, "jsonschema",
-      flightrec::schemas::kFoxgloveSceneUpdateJson);
-  uint16_t telem_schema = client.register_schema(
-      flightrec::schemas::kVehicleTelemetryName, "jsonschema",
-      flightrec::schemas::kVehicleTelemetryJson);
-
-  uint16_t ch_tf = client.register_channel("/tf", "json", tf_schema);
-  uint16_t ch_pose = client.register_channel("/vehicle/pose", "json", pose_schema);
-  uint16_t ch_scene = client.register_channel("/scene/ego", "json", scene_schema);
-  uint16_t ch_telem = client.register_channel("/vehicle/telemetry", "json", telem_schema);
-  if (ch_tf == 0 || ch_pose == 0 || ch_scene == 0 || ch_telem == 0) {
-    std::cerr << "[veh_ctrl] Could not register its channels with /dev/flightrec\n";
+  if (!attached) {
+    std::cerr << "[veh_ctrl] " << why << "\n";
     return EXIT_FAILURE;
   }
 
@@ -226,6 +246,15 @@ int main(int argc, char** argv) {
   log_cost_stat.samples.reserve(reserve_ticks);
   uint64_t overruns = 0;
   uint32_t prev_log_cost_us = 0;
+
+  // A dead recorder must not stop the vehicle, and must not go unnoticed either:
+  // keep controlling, retry once a second, and stamp the hole into telemetry.
+  bool blackbox_offline = false;
+  uint64_t offline_since_ms = 0;
+  uint64_t last_attach_try_ms = 0;
+  uint64_t outage_ticks = 0;
+  uint64_t blackbox_gaps = 0;
+  uint64_t blackbox_unrecorded_ticks = 0;
 
   std::cout << "[veh_ctrl] Safety controller active (20 Hz, max_speed="
             << kMaxSafeSpeedMps << " m/s, ai_deadline=" << kAiDeadlineMs
@@ -349,7 +378,7 @@ int main(int argc, char** argv) {
           << "\"translation\":{\"x\":" << x << ",\"y\":" << y << ",\"z\":0.0},"
           << "\"rotation\":{\"x\":0.0,\"y\":0.0,\"z\":" << qz << ",\"w\":" << qw << "}"
           << "}";
-      client.publish_json(ch_tf, seq, oss.str(), ts_ns);
+      client.publish_json(ch.tf, seq, oss.str(), ts_ns);
     }
 
     // 1. Publish /vehicle/telemetry
@@ -371,9 +400,11 @@ int main(int argc, char** argv) {
           << "\"nearest_obstacle_m\":" << nearest_obs_m << ","
           << "\"loop_jitter_us\":" << jitter_us << ","
           << "\"log_cost_us\":" << prev_log_cost_us << ","
-          << "\"loop_overruns\":" << overruns
+          << "\"loop_overruns\":" << overruns << ","
+          << "\"blackbox_gaps\":" << blackbox_gaps << ","
+          << "\"blackbox_unrecorded_ticks\":" << blackbox_unrecorded_ticks
           << "}";
-      client.publish_json(ch_telem, seq, oss.str(), ts_ns);
+      client.publish_json(ch.telem, seq, oss.str(), ts_ns);
     }
 
     // 2. Publish /vehicle/pose (foxglove.PoseInFrame)
@@ -387,7 +418,7 @@ int main(int argc, char** argv) {
           << "\"position\":{\"x\":" << x << ",\"y\":" << y << ",\"z\":0.75},"
           << "\"orientation\":{\"x\":0.0,\"y\":0.0,\"z\":" << qz << ",\"w\":" << qw << "}"
           << "}}";
-      client.publish_json(ch_pose, seq, oss.str(), ts_ns);
+      client.publish_json(ch.pose, seq, oss.str(), ts_ns);
     }
 
     // 3. Publish /scene/ego (complete Foxglove SceneEntity with 3D chassis, cabin,
@@ -453,11 +484,33 @@ int main(int argc, char** argv) {
           << "}],"
           << "\"models\":[]"
           << "}]}";
-      client.publish_json(ch_scene, seq, oss.str(), ts_ns);
+      client.publish_json(ch.scene, seq, oss.str(), ts_ns);
     }
 
     prev_log_cost_us = clamp_us(mono_ns() - log_begin_ns);
     log_cost_stat.add(prev_log_cost_us);
+
+    if (!blackbox_offline && client.link_lost()) {
+      blackbox_offline = true;
+      offline_since_ms = loop_start;
+      last_attach_try_ms = loop_start;
+      outage_ticks = 0;
+      std::cerr << "[veh_ctrl] WARNING: lost /dev/flightrec, black box offline; "
+                   "control continues, reconnecting every 1 s\n";
+    }
+    if (blackbox_offline) {
+      ++outage_ticks;
+      if (loop_start - last_attach_try_ms >= 1000) {
+        last_attach_try_ms = loop_start;
+        if (attach(client, device_path, ch, why)) {
+          blackbox_offline = false;
+          ++blackbox_gaps;
+          blackbox_unrecorded_ticks += outage_ticks;
+          std::cout << "[veh_ctrl] /dev/flightrec back after " << (loop_start - offline_since_ms)
+                    << " ms; " << outage_ticks << " ticks were not recorded" << std::endl;
+        }
+      }
+    }
 
     ++seq;
     deadline_ns += kPeriodNs;
@@ -485,5 +538,11 @@ int main(int argc, char** argv) {
             << " us; /dev/flightrec logging p50=" << log_cost_stat.pct(50)
             << " p99=" << log_cost_stat.pct(99) << " max=" << log_cost_stat.max_us
             << " us per tick; " << overruns << " overruns\n";
+  if (blackbox_gaps > 0 || blackbox_offline) {
+    std::cout << "[veh_ctrl] Black box: " << blackbox_gaps << " outage(s) recovered, "
+              << (blackbox_unrecorded_ticks + (blackbox_offline ? outage_ticks : 0))
+              << " ticks not recorded" << (blackbox_offline ? "; still offline at exit" : "")
+              << "\n";
+  }
   return EXIT_SUCCESS;
 }

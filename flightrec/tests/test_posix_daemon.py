@@ -426,6 +426,33 @@ class PosixDaemonTests(unittest.TestCase):
         self.assertEqual([f["fault_kind"] for f in faults], ["HEARTBEAT_TIMEOUT"],
                          "waiting for a planner that has not started is not a fault")
 
+    def test_controller_survives_a_recorder_crash_and_reconnects(self) -> None:
+        first = self.start().wait_ready()
+        port = free_port(socket.SOCK_DGRAM)
+        veh = subprocess.Popen(
+            [binary("veh_ctrl"), "--device", str(first.sock), "--udp-port", str(port),
+             "--duration-ms", "6000"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(lambda: veh.poll() is None and (veh.kill(), veh.wait()))
+        time.sleep(1.5)
+        first.proc.kill()  # SIGKILL: no chance to say goodbye to its clients
+        first.proc.wait()
+        time.sleep(1.0)
+        self.assertIsNone(veh.poll(), "the controller must keep running without its black box")
+        second = self.start().wait_ready()  # same socket and --out-dir
+        out, _ = veh.communicate(timeout=15)
+        self.assertEqual(veh.returncode, 0, out)
+        self.assertEqual(second.stop(), 0)
+        self.assertIn("black box offline", out)
+        self.assertRegex(out, r"/dev/flightrec back after \d+ ms; \d+ ticks were not recorded")
+
+        live = read_mcap_file(max(second.out.glob("flightrec_live_*.mcap")))
+        topic = {cid: ch.topic for cid, ch in live.channels.items()}
+        telem = [json.loads(m.data) for m in live.messages if topic[m.channel_id] == "/vehicle/telemetry"]
+        self.assertGreater(len(telem), 20, "the controller never re-registered with the new daemon")
+        self.assertEqual({t["blackbox_gaps"] for t in telem}, {1})
+        self.assertTrue(all(t["blackbox_unrecorded_ticks"] >= 15 for t in telem), telem[0])
+
     def test_compression_label_matches_the_file(self) -> None:
         bad = self.start("--compression", "lz5", sock=self.tmp / "bad.sock", out=self.tmp / "bad")
         self.assertEqual(bad.exit_code_within(5), 1)

@@ -31,6 +31,7 @@ from mcap_reader_pure import read_mcap_file
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 OP_BINARY_MESSAGE_DATA = 0x01
+OFFLINE_STATUS_ID = "blackbox-offline"
 
 
 def encode_foxglove_binary_message(sub_id: int, timestamp_ns: int, payload: bytes) -> bytes:
@@ -180,6 +181,20 @@ class FoxgloveBridgeServer:
         self.schemas: Dict[int, dict] = {}
         self.channels: Dict[int, dict] = {}
         self.clients: Set[FoxgloveWsClient] = set()
+        # foxglove.websocket.v1 "status" shown while the recorder's live feed is down, so a
+        # viewer that joins during the outage sees it too.
+        self.offline_status: Optional[dict] = None
+
+    async def set_recorder_offline(self, message: Optional[str]) -> None:
+        if message is None:
+            if self.offline_status is not None:
+                self.offline_status = None
+                await self._broadcast_json({"op": "removeStatus", "statusIds": [OFFLINE_STATUS_ID]})
+            return
+        if self.offline_status is not None:
+            return  # once per outage: Foxglove lists every status it receives
+        self.offline_status = {"op": "status", "level": 2, "id": OFFLINE_STATUS_ID, "message": message}
+        await self._broadcast_json(self.offline_status)
 
     def _channel_advertisement(self, ch: dict) -> dict:
         sch = self.schemas.get(ch["schema_id"], {})
@@ -307,6 +322,8 @@ class FoxgloveBridgeServer:
             client.send_json_nowait(
                 {"op": "advertise", "channels": [self._channel_advertisement(ch) for ch in self.channels.values()]}
             )
+        if self.offline_status is not None:
+            client.send_json_nowait(self.offline_status)
         self.clients.add(client)
 
         try:
@@ -333,9 +350,13 @@ class FoxgloveBridgeServer:
                 reader, writer = await asyncio.open_connection(host, port, limit=MAX_WS_MESSAGE_BYTES)
             except OSError as exc:
                 print(f"[foxglove_bridge] QNX mirror {host}:{port} not reachable ({exc}); retrying in 1 s")
+                await self.set_recorder_offline(
+                    f"no live feed from /dev/flightrec at {host}:{port} ({exc}); the recorder may be down. Retrying every 1 s."
+                )
                 await asyncio.sleep(1.0)
                 continue
             print(f"[foxglove_bridge] Connected to QNX /dev/flightrec mirror at {host}:{port}")
+            await self.set_recorder_offline(None)
             bad_events = 0
             reason = "QNX side closed the connection"
             try:
@@ -354,6 +375,10 @@ class FoxgloveBridgeServer:
             finally:
                 writer.close()
             print(f"[foxglove_bridge] Live mirror disconnected: {reason}; {bad_events} malformed events skipped")
+            await self.set_recorder_offline(
+                f"lost the live feed from /dev/flightrec at {host}:{port} ({reason}); the recorder may be down. "
+                "Retrying every 1 s."
+            )
             await asyncio.sleep(1.0)
 
     async def _apply_live_event(self, evt: dict) -> None:

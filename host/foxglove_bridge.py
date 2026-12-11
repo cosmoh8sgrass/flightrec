@@ -19,10 +19,10 @@ import base64
 import hashlib
 import http.server
 import json
-import socketserver
 import struct
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Dict, Optional, Set, Tuple
 
@@ -38,53 +38,139 @@ def encode_foxglove_binary_message(sub_id: int, timestamp_ns: int, payload: byte
     return struct.pack("<BIQ", OP_BINARY_MESSAGE_DATA, sub_id, timestamp_ns) + payload
 
 
-def encode_ws_frame(payload: bytes, is_binary: bool) -> bytes:
-    opcode = 0x82 if is_binary else 0x81
+def encode_ws_frame(payload: bytes, is_binary: bool, opcode: Optional[int] = None) -> bytes:
+    first = 0x80 | (opcode if opcode is not None else (0x2 if is_binary else 0x1))
     length = len(payload)
     if length < 126:
-        header = bytes([opcode, length])
+        header = bytes([first, length])
     elif length < 65536:
-        header = struct.pack("!BBH", opcode, 126, length)
+        header = struct.pack("!BBH", first, 126, length)
     else:
-        header = struct.pack("!BBQ", opcode, 127, length)
+        header = struct.pack("!BBQ", first, 127, length)
     return header + payload
 
 
-async def read_ws_frame(reader: asyncio.StreamReader) -> Optional[Tuple[int, bytes]]:
+# Control messages from Foxglove/Lichtblick are small JSON; anything larger is a bug or abuse.
+MAX_WS_MESSAGE_BYTES = 1 << 20
+
+
+def _unmask(data: bytes, mask_key: bytes) -> bytes:
+    # XOR as one big integer instead of a per-byte Python loop that would stall the event loop.
+    n = len(data)
+    if n == 0:
+        return data
+    key = (mask_key * (n // 4 + 1))[:n]
+    return (int.from_bytes(data, "little") ^ int.from_bytes(key, "little")).to_bytes(n, "little")
+
+
+async def read_ws_frame(
+    reader: asyncio.StreamReader, max_size: int = MAX_WS_MESSAGE_BYTES
+) -> Optional[Tuple[int, bytes]]:
+    """Reads one complete WebSocket message (reassembling fragments).
+
+    Returns (opcode, payload), or None when the peer closed the stream, sent an oversized
+    message, or broke the framing. Control frames (close/ping/pong) are returned as-is.
+    """
+    message_opcode: Optional[int] = None
+    parts: list[bytes] = []
+    total = 0
     try:
-        hdr = await reader.readexactly(2)
-    except asyncio.IncompleteReadError:
+        while True:
+            hdr = await reader.readexactly(2)
+            fin = (hdr[0] & 0x80) != 0
+            opcode = hdr[0] & 0x0F
+            masked = (hdr[1] & 0x80) != 0
+            length = hdr[1] & 0x7F
+            if length == 126:
+                (length,) = struct.unpack("!H", await reader.readexactly(2))
+            elif length == 127:
+                (length,) = struct.unpack("!Q", await reader.readexactly(8))
+            if total + length > max_size:
+                return None
+            mask_key = await reader.readexactly(4) if masked else b""
+            data = await reader.readexactly(length)
+            if masked:
+                data = _unmask(data, mask_key)
+            if opcode >= 0x8:  # control frames are never fragmented and may interleave
+                return opcode, data
+            if opcode != 0x0:
+                if message_opcode is not None:
+                    return None  # new data frame before the previous message finished
+                message_opcode = opcode
+            elif message_opcode is None:
+                return None  # continuation without a start frame
+            parts.append(data)
+            total += length
+            if fin:
+                return message_opcode, b"".join(parts)
+    except (asyncio.IncompleteReadError, ConnectionError):
         return None
-    opcode = hdr[0] & 0x0F
-    masked = (hdr[1] & 0x80) != 0
-    length = hdr[1] & 0x7F
-    if length == 126:
-        (length,) = struct.unpack("!H", await reader.readexactly(2))
-    elif length == 127:
-        (length,) = struct.unpack("!Q", await reader.readexactly(8))
-    mask_key = await reader.readexactly(4) if masked else b""
-    data = bytearray(await reader.readexactly(length))
-    if masked:
-        for i in range(length):
-            data[i] ^= mask_key[i & 3]
-    return opcode, bytes(data)
 
 
 class FoxgloveWsClient:
+    # Frames queued for a client that stopped reading. Past this it is dropped, so one stalled
+    # viewer can't freeze replay or the live QNX stream for everyone else.
+    MAX_QUEUED_FRAMES = 4096
+
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self.reader = reader
         self.writer = writer
         # channel_id -> subscription_id
         self.subscriptions: Dict[int, int] = {}
+        self.queue: "asyncio.Queue[Optional[bytes]]" = asyncio.Queue(maxsize=self.MAX_QUEUED_FRAMES)
+        self.closed = False
+        self._sender = asyncio.ensure_future(self._send_loop())
+
+    async def _send_loop(self) -> None:
+        try:
+            while True:
+                frame = await self.queue.get()
+                if frame is None:
+                    break
+                self.writer.write(frame)
+                await self.writer.drain()
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            self.close()
+
+    def enqueue(self, frame: bytes) -> bool:
+        if self.closed:
+            return False
+        try:
+            self.queue.put_nowait(frame)
+            return True
+        except asyncio.QueueFull:
+            peer = self.writer.get_extra_info("peername")
+            print(f"[foxglove_bridge] Dropping slow WebSocket client {peer}: {self.MAX_QUEUED_FRAMES} frames queued")
+            self.close()
+            return False
+
+    def send_json_nowait(self, obj: dict) -> bool:
+        return self.enqueue(encode_ws_frame(json.dumps(obj).encode("utf-8"), is_binary=False))
 
     async def send_json(self, obj: dict) -> None:
-        raw = json.dumps(obj).encode("utf-8")
-        self.writer.write(encode_ws_frame(raw, is_binary=False))
-        await self.writer.drain()
+        self.send_json_nowait(obj)
 
     async def send_binary(self, payload: bytes) -> None:
-        self.writer.write(encode_ws_frame(payload, is_binary=True))
-        await self.writer.drain()
+        self.enqueue(encode_ws_frame(payload, is_binary=True))
+
+    async def finish(self) -> None:
+        """Flushes what is queued (e.g. a close frame), then closes the socket."""
+        if not self.closed:
+            try:
+                self.queue.put_nowait(None)
+                await asyncio.wait_for(asyncio.shield(self._sender), timeout=1.0)
+            except (asyncio.QueueFull, asyncio.TimeoutError, asyncio.CancelledError):
+                pass
+        self.close()
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        self._sender.cancel()
+        self.writer.close()
 
 
 class FoxgloveBridgeServer:
@@ -117,39 +203,59 @@ class FoxgloveBridgeServer:
     async def register_channel(self, channel_id: int, schema_id: int, topic: str, encoding: str) -> None:
         ch = {"id": channel_id, "schema_id": schema_id, "topic": topic, "encoding": encoding}
         self.channels[channel_id] = ch
-        adv = {"op": "advertise", "channels": [self._channel_advertisement(ch)]}
-        await self._broadcast_json(adv)
+        await self._broadcast_json({"op": "advertise", "channels": [self._channel_advertisement(ch)]})
 
     async def publish_message(self, channel_id: int, timestamp_ns: int, payload: bytes) -> None:
-        dead: list[FoxgloveWsClient] = []
         for client in list(self.clients):
             sub_id = client.subscriptions.get(channel_id)
             if sub_id is None:
                 continue
-            try:
-                frame = encode_foxglove_binary_message(sub_id, timestamp_ns, payload)
-                await client.send_binary(frame)
-            except Exception:
-                dead.append(client)
-        for d in dead:
-            self.clients.discard(d)
+            if not client.enqueue(
+                encode_ws_frame(encode_foxglove_binary_message(sub_id, timestamp_ns, payload), is_binary=True)
+            ):
+                self.clients.discard(client)
 
     async def _broadcast_json(self, obj: dict) -> None:
-        dead: list[FoxgloveWsClient] = []
         for client in list(self.clients):
-            try:
-                await client.send_json(obj)
-            except Exception:
-                dead.append(client)
-        for d in dead:
-            self.clients.discard(d)
+            if not client.send_json_nowait(obj):
+                self.clients.discard(client)
+
+    @staticmethod
+    async def _reject_handshake(writer: asyncio.StreamWriter, status: str, extra: str = "") -> None:
+        writer.write(f"HTTP/1.1 {status}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n".encode("latin1"))
+        try:
+            await writer.drain()
+        except ConnectionError:
+            pass
+        writer.close()
+
+    def _handle_control_message(self, client: FoxgloveWsClient, payload: bytes) -> None:
+        try:
+            msg = json.loads(payload.decode("utf-8"))
+            if not isinstance(msg, dict):
+                raise ValueError("expected a JSON object")
+            op = msg.get("op")
+            if op == "subscribe":
+                subs = [(int(s["channelId"]), int(s["id"])) for s in msg.get("subscriptions", [])]
+                for cid, sid in subs:
+                    if cid not in self.channels:
+                        raise ValueError(f"unknown channelId {cid}")
+                client.subscriptions.update(subs)
+            elif op == "unsubscribe":
+                sub_ids = {int(x) for x in msg.get("subscriptionIds", [])}
+                client.subscriptions = {cid: sid for cid, sid in client.subscriptions.items() if sid not in sub_ids}
+            else:
+                raise ValueError(f"unsupported op {op!r}")
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError) as exc:
+            # foxglove.websocket.v1 "status" op; level 2 = error. Keeps the connection open.
+            client.send_json_nowait({"op": "status", "level": 2, "message": f"bad request: {exc}"})
 
     async def handle_ws_connection(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         try:
-            header_bytes = await reader.readuntil(b"\r\n\r\n")
-        except Exception:
+            header_bytes = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5.0)
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError):
             writer.close()
             return
 
@@ -160,14 +266,16 @@ class FoxgloveBridgeServer:
                 headers[k.strip().lower()] = v.strip()
 
         ws_key = headers.get("sec-websocket-key")
-        if not ws_key:
-            writer.close()
+        if not ws_key or "websocket" not in headers.get("upgrade", "").lower():
+            await self._reject_handshake(writer, "400 Bad Request")
+            return
+        if headers.get("sec-websocket-version") != "13":
+            await self._reject_handshake(writer, "426 Upgrade Required", "Sec-WebSocket-Version: 13\r\n")
             return
 
         accept = base64.b64encode(hashlib.sha1((ws_key + WS_GUID).encode()).digest()).decode()
-        proto_header = ""
-        if "foxglove.websocket.v1" in headers.get("sec-websocket-protocol", ""):
-            proto_header = "Sec-WebSocket-Protocol: foxglove.websocket.v1\r\n"
+        offered = [p.strip() for p in headers.get("sec-websocket-protocol", "").split(",")]
+        proto_header = "Sec-WebSocket-Protocol: foxglove.websocket.v1\r\n" if "foxglove.websocket.v1" in offered else ""
 
         resp = (
             "HTTP/1.1 101 Switching Protocols\r\n"
@@ -177,92 +285,86 @@ class FoxgloveBridgeServer:
             f"{proto_header}\r\n"
         )
         writer.write(resp.encode("latin1"))
-        await writer.drain()
+        try:
+            await writer.drain()
+        except ConnectionError:
+            writer.close()
+            return
 
         client = FoxgloveWsClient(reader, writer)
+        # serverInfo and the current advertise go out before the client joins the broadcast set,
+        # so a channel registered concurrently can't reach it first or twice.
+        client.send_json_nowait(
+            {
+                "op": "serverInfo",
+                "name": "QNX 8.0 /dev/flightrec Foxglove Bridge",
+                "capabilities": [],
+                "supportedEncodings": ["json"],
+                "metadata": {"os": "QNX OS 8.0", "port": "qnx-mcap/1.0"},
+            }
+        )
+        if self.channels:
+            client.send_json_nowait(
+                {"op": "advertise", "channels": [self._channel_advertisement(ch) for ch in self.channels.values()]}
+            )
         self.clients.add(client)
 
         try:
-            await client.send_json(
-                {
-                    "op": "serverInfo",
-                    "name": "QNX 8.0 /dev/flightrec Foxglove Bridge",
-                    "capabilities": ["time"],
-                    "supportedEncodings": ["json"],
-                    "metadata": {"os": "QNX OS 8.0", "port": "qnx-mcap/1.0"},
-                }
-            )
-            if self.channels:
-                await client.send_json(
-                    {
-                        "op": "advertise",
-                        "channels": [
-                            self._channel_advertisement(ch) for ch in self.channels.values()
-                        ],
-                    }
-                )
-
-            while True:
+            while not client.closed:
                 frame = await read_ws_frame(reader)
                 if frame is None:
                     break
                 opcode, payload = frame
-                if opcode == 0x8:  # close
+                if opcode == 0x8:  # close: echo the status code back, per RFC 6455 section 5.5.1
+                    client.enqueue(encode_ws_frame(payload[:2], is_binary=False, opcode=0x8))
                     break
                 if opcode == 0x9:  # ping -> pong
-                    writer.write(bytes([0x8A, len(payload)]) + payload)
-                    await writer.drain()
+                    client.enqueue(encode_ws_frame(payload[:125], is_binary=False, opcode=0xA))
                     continue
-                if opcode == 0x1:  # text JSON control frame
-                    try:
-                        msg = json.loads(payload.decode("utf-8"))
-                    except Exception:
-                        continue
-                    op = msg.get("op")
-                    if op == "subscribe":
-                        for sub in msg.get("subscriptions", []):
-                            client.subscriptions[int(sub["channelId"])] = int(sub["id"])
-                    elif op == "unsubscribe":
-                        sub_ids = {int(x) for x in msg.get("subscriptionIds", [])}
-                        client.subscriptions = {
-                            cid: sid
-                            for cid, sid in client.subscriptions.items()
-                            if sid not in sub_ids
-                        }
+                if opcode == 0x1:
+                    self._handle_control_message(client, payload)
         finally:
             self.clients.discard(client)
-            writer.close()
+            await client.finish()
 
     async def pump_live_qnx_tcp(self, host: str, port: int) -> None:
         while True:
             try:
-                reader, writer = await asyncio.open_connection(host, port)
-                print(f"[foxglove_bridge] Connected to QNX /dev/flightrec mirror at {host}:{port}")
+                reader, writer = await asyncio.open_connection(host, port, limit=MAX_WS_MESSAGE_BYTES)
+            except OSError as exc:
+                print(f"[foxglove_bridge] QNX mirror {host}:{port} not reachable ({exc}); retrying in 1 s")
+                await asyncio.sleep(1.0)
+                continue
+            print(f"[foxglove_bridge] Connected to QNX /dev/flightrec mirror at {host}:{port}")
+            bad_events = 0
+            reason = "QNX side closed the connection"
+            try:
                 while True:
                     line = await reader.readline()
                     if not line:
                         break
                     try:
-                        evt = json.loads(line.decode("utf-8"))
-                    except Exception:
-                        continue
-                    etype = evt.get("type")
-                    if etype == "schema":
-                        await self.register_schema(
-                            int(evt["id"]), evt["name"], evt["encoding"], evt["data"]
-                        )
-                    elif etype == "channel":
-                        await self.register_channel(
-                            int(evt["id"]), int(evt["schema_id"]), evt["topic"], evt["encoding"]
-                        )
-                    elif etype == "message":
-                        payload = json.dumps(evt["payload"]).encode("utf-8")
-                        await self.publish_message(
-                            int(evt["channel_id"]), int(evt["log_time_ns"]), payload
-                        )
+                        await self._apply_live_event(json.loads(line.decode("utf-8")))
+                    except (ValueError, KeyError, TypeError) as exc:
+                        bad_events += 1
+                        if bad_events <= 5:
+                            print(f"[foxglove_bridge] Skipping malformed live event ({exc})")
+            except (ConnectionError, asyncio.LimitOverrunError, ValueError) as exc:
+                reason = str(exc) or type(exc).__name__
+            finally:
                 writer.close()
-            except Exception:
-                await asyncio.sleep(1.0)
+            print(f"[foxglove_bridge] Live mirror disconnected: {reason}; {bad_events} malformed events skipped")
+            await asyncio.sleep(1.0)
+
+    async def _apply_live_event(self, evt: dict) -> None:
+        etype = evt.get("type")
+        if etype == "schema":
+            await self.register_schema(int(evt["id"]), evt["name"], evt["encoding"], evt["data"])
+        elif etype == "channel":
+            await self.register_channel(int(evt["id"]), int(evt["schema_id"]), evt["topic"], evt["encoding"])
+        elif etype == "message":
+            payload = json.dumps(evt["payload"]).encode("utf-8")
+            await self.publish_message(int(evt["channel_id"]), int(evt["log_time_ns"]), payload)
 
     async def pump_replay_mcap(self, mcap_path: str, loop: bool = True) -> None:
         parsed = read_mcap_file(mcap_path)
@@ -275,7 +377,13 @@ class FoxgloveBridgeServer:
 
         msgs = sorted(parsed.messages, key=lambda m: m.log_time)
         print(f"[foxglove_bridge] Replaying {len(msgs)} messages from {mcap_path} on ws://{self.ws_host}:{self.ws_port}")
+        if not msgs:
+            return
+        first_ts = msgs[0].log_time
         while True:
+            # Re-base each pass on the wall clock so timestamps keep increasing across loops;
+            # resending the original times would make viewers draw pass 2 on top of pass 1.
+            base_ns = time.time_ns()
             prev_ts = None
             for msg in msgs:
                 if prev_ts is not None and msg.log_time > prev_ts:
@@ -283,10 +391,13 @@ class FoxgloveBridgeServer:
                     if dt > 0:
                         await asyncio.sleep(dt)
                 prev_ts = msg.log_time
-                await self.publish_message(msg.channel_id, msg.log_time, msg.data)
+                await self.publish_message(msg.channel_id, base_ns + (msg.log_time - first_ts), msg.data)
             if not loop:
                 break
             await asyncio.sleep(1.0)
+
+
+MAX_PROMPT_CHARS = 500
 
 
 def start_dashboard_http_server(
@@ -295,21 +406,42 @@ def start_dashboard_http_server(
     report_json: Optional[Path],
     qnx_host: str = "127.0.0.1",
     qnx_udp_port: int = 15555,
-) -> None:
+    ws_port: int = 8765,
+) -> http.server.ThreadingHTTPServer:
     udp_streamer = UdpCommandStreamer(qnx_host, qnx_udp_port)
+    if report_json and not report_json.exists():
+        print(f"[foxglove_bridge] WARNING: --report-json {report_json} does not exist; the dashboard will show no report")
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(dashboard_dir), **kwargs)
 
+        def _send_json(self, status: int, obj: dict) -> None:
+            out = json.dumps(obj).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(out)
+
         def do_GET(self):
-            if self.path == "/report.json" and report_json and report_json.exists():
-                data = report_json.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/report.json":
+                if report_json and report_json.exists():
+                    data = report_json.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self._send_json(404, {"ok": False, "error": "no report: start the bridge with --report-json"})
+                return
+            if path == "/config.json":
+                # Lets the dashboard reach the WebSocket on whatever port the bridge was started with.
+                self._send_json(200, {"ws_port": ws_port})
                 return
             super().do_GET()
 
@@ -333,58 +465,51 @@ def start_dashboard_http_server(
                 if length < 0 or length > 4096:
                     raise ValueError("Request body too large (max 4096 bytes)")
                 raw = self.rfile.read(length) if length > 0 else b"{}"
-            except Exception as exc:
-                out = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(out)))
-                self.end_headers()
-                self.wfile.write(out)
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
                 return
 
-            if self.path == "/api/prompt":
-                ctype = self.headers.get("Content-Type", "")
-                if "application/json" not in ctype.lower():
-                    out = json.dumps({"ok": False, "error": "Content-Type must be application/json"}).encode("utf-8")
-                    self.send_response(415)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(out)))
-                    self.end_headers()
-                    self.wfile.write(out)
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/api/prompt":
+                if "application/json" not in self.headers.get("Content-Type", "").lower():
+                    self._send_json(415, {"ok": False, "error": "Content-Type must be application/json"})
                     return
                 try:
                     req_obj = json.loads(raw.decode("utf-8"))
+                    if not isinstance(req_obj, dict):
+                        raise ValueError("body must be a JSON object")
                     prompt_text = str(req_obj.get("prompt", "")).strip()
+                except (ValueError, UnicodeDecodeError) as exc:
+                    self._send_json(400, {"ok": False, "error": f"bad JSON body: {exc}"})
+                    return
+                # An empty prompt must not start the vehicle with the parser's default cruise speed.
+                if not prompt_text:
+                    self._send_json(400, {"ok": False, "error": "prompt is empty"})
+                    return
+                if len(prompt_text) > MAX_PROMPT_CHARS:
+                    self._send_json(400, {"ok": False, "error": f"prompt longer than {MAX_PROMPT_CHARS} characters"})
+                    return
+                try:
                     cmd = interpret_prompt(prompt_text, use_llm=True)
                     udp_streamer.set_command(cmd)
-                    out = json.dumps({"ok": True, "command": cmd}).encode("utf-8")
-                    self.send_response(200)
-                except Exception as exc:
-                    out = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
-                    self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(out)))
-                self.end_headers()
-                self.wfile.write(out)
+                except Exception as exc:  # a bug on our side, not a bad request
+                    self._send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+                    return
+                self._send_json(200, {"ok": True, "command": cmd})
                 return
-            if self.path == "/api/kill-ai":
+            if path == "/api/kill-ai":
                 udp_streamer.kill_stream()
-                out = json.dumps({"ok": True, "status": "stopped_udp_stream"}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(out)))
-                self.end_headers()
-                self.wfile.write(out)
+                self._send_json(200, {"ok": True, "status": "stopped_udp_stream"})
                 return
-            self.send_response(404)
-            self.end_headers()
+            self._send_json(404, {"ok": False, "error": "not found"})
 
         def log_message(self, format, *args):
             pass
 
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", http_port), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    print(f"[foxglove_bridge] Mission Control dashboard at http://127.0.0.1:{http_port}")
+    print(f"[foxglove_bridge] Mission Control dashboard at http://127.0.0.1:{httpd.server_address[1]}")
+    return httpd
 
 
 async def run_bridge(args: argparse.Namespace) -> None:
@@ -399,7 +524,7 @@ async def run_bridge(args: argparse.Namespace) -> None:
         dash_dir = Path(__file__).parent / "dashboard"
         report_path = Path(args.report_json) if args.report_json else None
         start_dashboard_http_server(
-            dash_dir, args.http_port, report_path, args.qnx_host, args.qnx_udp_port
+            dash_dir, args.http_port, report_path, args.qnx_host, args.qnx_udp_port, args.ws_port
         )
 
     async with server:
@@ -421,6 +546,9 @@ def main() -> int:
     parser.add_argument("--report-json", help="Optional post-mortem report.json served to the dashboard")
     parser.add_argument("--once", action="store_true", help="Exit after one replay pass")
     args = parser.parse_args()
+    if args.replay and not Path(args.replay).is_file():
+        print(f"[foxglove_bridge] --replay file not found: {args.replay}")
+        return 1
     try:
         asyncio.run(run_bridge(args))
     except KeyboardInterrupt:

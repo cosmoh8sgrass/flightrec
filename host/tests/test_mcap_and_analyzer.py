@@ -9,7 +9,12 @@ import json
 import os
 import struct
 import sys
+import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
+import zlib
 from pathlib import Path
 
 HOST_DIR = Path(__file__).resolve().parents[1]
@@ -19,17 +24,19 @@ from ai_postmortem import analyze_mcap, parse_sanitizer_report, render_markdown_
 from llm_planner import AI_CMD_MAGIC, interpret_prompt, pack_ai_udp_cmd
 from foxglove_bridge import (
     FoxgloveBridgeServer,
+    FoxgloveWsClient,
     OP_BINARY_MESSAGE_DATA,
     encode_foxglove_binary_message,
     encode_ws_frame,
     read_ws_frame,
+    start_dashboard_http_server,
 )
 from mcap_reader_pure import MCAP_MAGIC, read_mcap_file
 
 
 class TestQnxMcapAndPostmortem(unittest.TestCase):
     def _find_smoke_dir(self) -> Path:
-        env_dir = os.environ.get("FLIGHTREC_TEST_DIR", "/tmp/flightrec_smoke")
+        env_dir = os.environ.get("FLIGHTREC_TEST_DIR", str(Path(tempfile.gettempdir()) / "flightrec_smoke"))
         return Path(env_dir)
 
     def test_01_mcap_binary_integrity_and_crc(self) -> None:
@@ -312,6 +319,252 @@ SUMMARY: AddressSanitizer: heap-buffer-overflow (/data/var/tmp/libasan.so.8+0x28
 
         md = render_markdown_report(report)
         self.assertIn("AddressSanitizer Report Recovered from the Black Box", md)
+
+
+# --- In-memory MCAP builder: lets the reader/analyzer tests run on any machine -------------
+def _s(text: str) -> bytes:
+    raw = text.encode("utf-8")
+    return struct.pack("<I", len(raw)) + raw
+
+
+def _rec(opcode: int, body: bytes) -> bytes:
+    return struct.pack("<BQ", opcode, len(body)) + body
+
+
+def _msg_rec(channel_id: int, seq: int, t_ns: int, payload: dict) -> bytes:
+    return _rec(0x05, struct.pack("<HIQQ", channel_id, seq, t_ns, t_ns) + json.dumps(payload).encode())
+
+
+def build_mcap(
+    chunks: list, corrupt_chunk: int = -1, crc_chunks: bool = True, truncate_tail: int = 0
+) -> bytes:
+    """chunks: list of lists of (topic, t_ns, payload). Channel ids follow topic order of first use."""
+    out = bytearray(b"\x89MCAP0\r\n")
+    out += _rec(0x01, _s("") + _s("qnx-mcap-test"))
+    out += _rec(0x03, struct.pack("<H", 1) + _s("qnx.Test") + _s("jsonschema") + _s("{}"))
+    topics: dict = {}
+    for chunk in chunks:
+        for topic, _, _ in chunk:
+            if topic not in topics:
+                topics[topic] = len(topics) + 1
+                out += _rec(0x04, struct.pack("<HH", topics[topic], 1) + _s(topic) + _s("json") + struct.pack("<I", 0))
+    seq = 0
+    for i, chunk in enumerate(chunks):
+        records = b"".join(_msg_rec(topics[tp], (seq := seq + 1), t_ns, pl) for tp, t_ns, pl in chunk)
+        crc = zlib.crc32(records) & 0xFFFFFFFF if crc_chunks else 0
+        if i == corrupt_chunk:
+            crc ^= 0x1
+        times = [t_ns for _, t_ns, _ in chunk] or [0]
+        body = struct.pack("<QQQI", min(times), max(times), len(records), crc) + _s("") + struct.pack("<Q", len(records)) + records
+        out += _rec(0x06, body)
+    out += _rec(0x0F, struct.pack("<I", zlib.crc32(bytes(out)) & 0xFFFFFFFF))
+    summary_start = len(out)
+    out += _rec(0x0B, struct.pack("<QHIIIIQQ", seq, 1, len(topics), 0, 0, len(chunks), 0, 0) + struct.pack("<I", 0))
+    footer_start = len(out)
+    footer_prefix = struct.pack("<BQQQ", 0x02, 20, summary_start, 0)
+    summary_crc = zlib.crc32(bytes(out[summary_start:footer_start]) + footer_prefix) & 0xFFFFFFFF
+    out += footer_prefix + struct.pack("<I", summary_crc)
+    out += b"\x89MCAP0\r\n"
+    return bytes(out[: len(out) - truncate_tail]) if truncate_tail else bytes(out)
+
+
+def _telemetry(t_s: float, speed: float, ai: float, mode: str = "NOMINAL", latency: float = 5.0) -> tuple:
+    return (
+        "/vehicle/telemetry",
+        int(1_000_000_000 + t_s * 1e9),
+        {"speed_mps": speed, "ai_cmd_speed_mps": ai, "safety_mode": mode, "ai_latency_ms": latency},
+    )
+
+
+class TestReaderAndAnalyzerOffline(unittest.TestCase):
+    def _write(self, data: bytes) -> Path:
+        fd, name = tempfile.mkstemp(suffix=".mcap")
+        os.close(fd)
+        path = Path(name)
+        path.write_bytes(data)
+        self.addCleanup(path.unlink)
+        return path
+
+    def test_10_reader_verifies_chunk_data_and_summary_crcs(self) -> None:
+        path = self._write(build_mcap([[_telemetry(0.0, 5.0, 5.0), _telemetry(0.1, 5.1, 5.0)]]))
+        parsed = read_mcap_file(path)
+        self.assertEqual((parsed.chunks_verified, parsed.crc_errors, parsed.chunks_skipped), (1, 0, 0))
+        self.assertTrue(parsed.has_valid_footer)
+        self.assertIs(parsed.data_crc_ok, True)
+        self.assertIs(parsed.summary_crc_ok, True)
+        assert parsed.statistics is not None
+        # channel_count is a uint32 in the spec; the old "<QHHIII" layout read garbage here.
+        self.assertEqual((parsed.statistics.channel_count, parsed.statistics.chunk_count), (1, 1))
+        self.assertEqual(len(parsed.messages), 2)
+
+    def test_11_corrupt_chunk_is_counted_skipped_and_reported(self) -> None:
+        good = [_telemetry(0.0, 5.0, 5.0), _telemetry(0.1, 5.0, 5.0)]
+        bad = [_telemetry(0.2, 99.0, 99.0)]
+        path = self._write(build_mcap([good, bad], corrupt_chunk=1))
+        parsed = read_mcap_file(path)
+        self.assertEqual((parsed.crc_errors, parsed.chunks_skipped, len(parsed.messages)), (1, 1, 2))
+
+        report = analyze_mcap(path, use_llm=False)
+        self.assertEqual(report["verdict"], "RECORDING_INTEGRITY_WARNING")
+        # The untrusted chunk's 99 m/s must not reach the metrics.
+        self.assertEqual(report["metrics"]["peak_enforced_speed_mps"], 5.0)
+        self.assertIn("1 failed", report["executive_summary"])
+        self.assertNotIn("0 CRC errors", report["executive_summary"])
+
+    def test_12_truncated_and_non_mcap_files_give_clear_results(self) -> None:
+        path = self._write(build_mcap([[_telemetry(0.0, 5.0, 5.0)]], truncate_tail=30))
+        parsed = read_mcap_file(path)
+        self.assertFalse(parsed.has_valid_footer)
+        self.assertIsNotNone(parsed.truncated_at)
+        self.assertEqual(analyze_mcap(path, use_llm=False)["verdict"], "RECORDING_INTEGRITY_WARNING")
+
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            read_mcap_file(self._write(b"\x89MCAP0\r\n"))
+        with self.assertRaisesRegex(ValueError, "not an MCAP file"):
+            read_mcap_file(self._write(b"hello world, not mcap at all"))
+
+    def test_13_unchecked_chunks_are_not_counted_as_verified(self) -> None:
+        parsed = read_mcap_file(self._write(build_mcap([[_telemetry(0.0, 5.0, 5.0)]], crc_chunks=False)))
+        self.assertEqual((parsed.chunks_verified, parsed.chunks_unverified), (0, 1))
+
+    def test_14_analyzer_edge_cases(self) -> None:
+        empty = self._write(build_mcap([[("/other", 1, {"x": 1})]]))
+        self.assertEqual(analyze_mcap(empty, use_llm=False)["verdict"], "NO_TELEMETRY")
+
+        # Valid JSON with unexpected shapes from an untrusted client must not crash the analyzer.
+        odd = self._write(
+            build_mcap([[("/vehicle/telemetry", 1_000_000_000, [1, 2]), ("/vehicle/telemetry", 1_100_000_000, {"speed_mps": None})]])
+        )
+        self.assertEqual(analyze_mcap(odd, use_llm=False)["metrics"]["peak_enforced_speed_mps"], 0.0)
+
+        # Nearest-rank p95 of [5, 99] is 99 (the old index formula returned the minimum, 5).
+        lat = self._write(build_mcap([[_telemetry(0.0, 5.0, 5.0, latency=5.0), _telemetry(0.1, 5.0, 5.0, latency=99.0)]]))
+        self.assertEqual(analyze_mcap(lat, use_llm=False)["metrics"]["p95_nominal_latency_ms"], 99.0)
+
+        # A steering breach must be described with veh_ctrl's own reason, not as a speed breach.
+        steer = self._write(
+            build_mcap(
+                [[
+                    _telemetry(0.0, 9.5, 9.5, mode="ENVELOPE_CLAMP"),
+                    ("/flightrec/faults", 1_050_000_000, {"fault_kind": "ENVELOPE_BREACH", "source": "veh_ctrl", "pid": 7,
+                                                          "reason": "steer=0.85 rad > limit 0.45 | clamped"}),
+                ]]
+            )
+        )
+        report = analyze_mcap(steer, use_llm=False)
+        self.assertIn("steer=0.85 rad", report["root_causes"][0])
+        md = render_markdown_report(report)
+        self.assertIn("0.45 \\| clamped", md)  # '|' escaped so the table keeps its columns
+
+
+class TestBridgeOffline(unittest.TestCase):
+    @staticmethod
+    async def _handshake(port: int) -> tuple:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        key = base64.b64encode(b"0123456789abcdef").decode()
+        writer.write(
+            (
+                "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Protocol: foxglove.websocket.v1\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode("latin1")
+        )
+        await writer.drain()
+        await reader.readuntil(b"\r\n\r\n")
+        return reader, writer
+
+    @staticmethod
+    def _masked(opcode_byte: int, payload: bytes) -> bytes:
+        mask = b"\x11\x22\x33\x44"
+        return bytes([opcode_byte, 0x80 | len(payload)]) + mask + bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+
+    def test_15_bridge_protocol_errors_close_and_fragments(self) -> None:
+        async def _run() -> None:
+            bridge = FoxgloveBridgeServer("127.0.0.1", 0)
+            await bridge.register_schema(1, "qnx.Test", "jsonschema", "{}")
+            await bridge.register_channel(10, 1, "/vehicle/telemetry", "json")
+            srv = await asyncio.start_server(bridge.handle_ws_connection, "127.0.0.1", 0)
+            port = srv.sockets[0].getsockname()[1]
+            async with srv:
+                reader, writer = await self._handshake(port)
+                await read_ws_frame(reader)  # serverInfo
+                await read_ws_frame(reader)  # advertise
+
+                # Malformed subscribe -> status error, connection stays usable.
+                writer.write(self._masked(0x81, b'{"op":"subscribe","subscriptions":[{"id":1}]}'))
+                await writer.drain()
+                op, data = await asyncio.wait_for(read_ws_frame(reader), 2)  # type: ignore[misc]
+                status = json.loads(data)
+                self.assertEqual((status["op"], status["level"]), ("status", 2))
+
+                # Subscribe sent as two fragments must be reassembled.
+                sub = json.dumps({"op": "subscribe", "subscriptions": [{"id": 5, "channelId": 10}]}).encode()
+                writer.write(self._masked(0x01, sub[:10]) + self._masked(0x80, sub[10:]))
+                await writer.drain()
+                await asyncio.sleep(0.05)
+                await bridge.publish_message(10, 1, b"{}")
+                op, data = await asyncio.wait_for(read_ws_frame(reader), 2)  # type: ignore[misc]
+                self.assertEqual((op, struct.unpack_from("<I", data, 1)[0]), (0x2, 5))
+
+                # Close handshake: the server echoes the close code.
+                writer.write(self._masked(0x88, struct.pack("!H", 1000)))
+                await writer.drain()
+                op, data = await asyncio.wait_for(read_ws_frame(reader), 2)  # type: ignore[misc]
+                self.assertEqual((op, data), (0x8, struct.pack("!H", 1000)))
+                writer.close()
+
+        asyncio.run(_run())
+
+    def test_16_slow_client_is_dropped_without_blocking_publish(self) -> None:
+        async def _run() -> None:
+            bridge = FoxgloveBridgeServer("127.0.0.1", 0)
+            await bridge.register_schema(1, "qnx.Test", "jsonschema", "{}")
+            await bridge.register_channel(10, 1, "/t", "json")
+            srv = await asyncio.start_server(bridge.handle_ws_connection, "127.0.0.1", 0)
+            port = srv.sockets[0].getsockname()[1]
+            async with srv:
+                reader, writer = await self._handshake(port)
+                writer.write(self._masked(0x81, b'{"op":"subscribe","subscriptions":[{"id":1,"channelId":10}]}'))
+                await writer.drain()
+                await asyncio.sleep(0.05)
+                payload = b"x" * 60000
+                loop = asyncio.get_running_loop()
+                start = loop.time()
+                # This client never reads: publishing must not wait on it, and it must get dropped.
+                for _ in range(FoxgloveWsClient.MAX_QUEUED_FRAMES + 50):
+                    await bridge.publish_message(10, 1, payload)
+                self.assertLess(loop.time() - start, 5.0)
+                self.assertEqual(len(bridge.clients), 0)
+                writer.close()
+
+        asyncio.run(_run())
+
+    def test_17_prompt_api_rejects_bad_requests(self) -> None:
+        dash = HOST_DIR / "dashboard"
+        httpd = start_dashboard_http_server(dash, 0, None, "127.0.0.1", 9, 8765)  # UDP to the discard port
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def post(path: str, body: bytes, headers: dict) -> tuple:
+            req = urllib.request.Request(base + path, data=body, headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read() or b"{}")
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read() or b"{}")
+
+        js = {"Content-Type": "application/json"}
+        self.assertEqual(post("/api/prompt", b'{"prompt": "   "}', js)[0], 400)
+        self.assertEqual(post("/api/prompt", b"{}", js)[0], 400)
+        self.assertEqual(post("/api/prompt", b'{"prompt":"go"}', {"Content-Type": "text/plain"})[0], 415)
+        self.assertEqual(post("/api/prompt", b'{"prompt":"go"}', {**js, "Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(post("/api/prompt", json.dumps({"prompt": "x" * 600}).encode(), js)[0], 400)
+        status, out = post("/api/prompt", b'{"prompt":"stop now"}', js)
+        self.assertEqual((status, out["command"]["target_speed_mps"]), (200, 0.0))
+        self.assertEqual(post("/api/kill-ai", b"", {})[0], 200)
+        with urllib.request.urlopen(base + "/config.json?x=1", timeout=5) as resp:
+            self.assertEqual(json.loads(resp.read())["ws_port"], 8765)
 
 
 if __name__ == "__main__":

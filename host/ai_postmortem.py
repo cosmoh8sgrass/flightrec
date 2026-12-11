@@ -16,13 +16,14 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import math
 import os
 import re
 import sys
-import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import llm_clients
 from mcap_reader_pure import ParsedMcap, read_mcap_file
 
 
@@ -35,6 +36,28 @@ _SAN_REGION_RE = re.compile(
 _SAN_SYM_FRAME_RE = re.compile(r"^\s*#(\d+) 0x[0-9a-fA-F]+ in (.+?) (\S+?):(\d+)(?::\d+)?\s*$")
 _SAN_RAW_FRAME_RE = re.compile(r"^\s*#(\d+) 0x[0-9a-fA-F]+\s+(?:in (\S+) )?\(([^)+]+)\+(0x[0-9a-fA-F]+)\)")
 _RUNTIME_MODULE_HINTS = ("libasan", "libubsan", "libc.so", "libc++", "libstdc++", "ld-linux", "libgcc")
+
+
+def _num(value: Any, default: float = 0.0) -> float:
+    """float() that tolerates null/strings/garbage in client-supplied JSON."""
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return default
+    return out if out == out else default  # NaN -> default
+
+
+def _percentile(sorted_values: List[float], pct: float) -> float:
+    """Nearest-rank percentile of an already-sorted list."""
+    if not sorted_values:
+        return 0.0
+    rank = max(1, math.ceil(pct / 100.0 * len(sorted_values)))
+    return sorted_values[rank - 1]
+
+
+def _md_cell(value: Any) -> str:
+    """Makes a client-supplied string safe inside a Markdown table cell."""
+    return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
 def _is_runtime_frame(frame: Dict[str, Any]) -> bool:
@@ -108,92 +131,26 @@ def parse_sanitizer_report(text: str, arch: Optional[str] = None) -> Optional[Di
     return result
 
 
+_NARRATIVE_SYSTEM = (
+    "You are a senior QNX safety & autonomous-systems engineer reviewing a "
+    "post-incident black-box MCAP telemetry summary from a QNX OS 8.0 robot/vehicle. "
+    "Write a concise 3-5 sentence root-cause narrative citing the exact fault events, "
+    "speed clamp numbers, and QNX kernel isolation outcome. "
+    "If sanitizer_evidence is present, it is the crashed process's own AddressSanitizer "
+    "report recovered from the black box: name the memory-error class, the faulting "
+    "function/line (or module+offset), and the code fix it points to. "
+    "If mcap_integrity shows CRC errors or skipped chunks, say the evidence is incomplete."
+)
+
+
 def _try_llm_narrative(summary_payload: Dict[str, Any]) -> Tuple[Optional[str], str]:
-    """Optional pluggable LLM narrative enrichment using stdlib urllib only."""
-    prompt = (
-        "You are a senior QNX safety & autonomous-systems engineer reviewing a "
-        "post-incident black-box MCAP telemetry summary from a QNX OS 8.0 robot/vehicle. "
-        "Write a concise, authoritative 3-5 sentence executive root-cause narrative "
-        "citing the exact fault events, speed clamp numbers, and QNX kernel isolation outcome. "
-        "If sanitizer_evidence is present, it is the crashed process's own AddressSanitizer "
-        "report recovered from the black box: name the memory-error class, the faulting "
-        "function/line (or module+offset), and the code fix it points to.\n\n"
-        f"TELEMETRY_SUMMARY_JSON:\n{json.dumps(summary_payload, indent=2)}"
+    """Optional LLM narrative; falls back to the deterministic summary when no provider answers."""
+    text, engine, errors = llm_clients.complete(
+        _NARRATIVE_SYSTEM, f"TELEMETRY_SUMMARY_JSON:\n{json.dumps(summary_payload, indent=2)}"
     )
-
-    gemini_key = os.environ.get("GEMINI_API_KEY")
-    if gemini_key:
-        try:
-            model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-            url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{model}:generateContent?key={gemini_key}"
-            )
-            body = json.dumps(
-                {
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"temperature": 0.2},
-                }
-            ).encode()
-            req = urllib.request.Request(
-                url, data=body, headers={"Content-Type": "application/json"}
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode())
-                return data["candidates"][0]["content"]["parts"][0]["text"].strip(), f"gemini:{model}"
-        except Exception as exc:
-            print(f"[ai_postmortem] Gemini narrative failed, trying next engine: {exc}", file=sys.stderr)
-
-    openai_key = os.environ.get("OPENAI_API_KEY")
-    if openai_key:
-        try:
-            body = json.dumps(
-                {
-                    "model": os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.2,
-                }
-            ).encode()
-            req = urllib.request.Request(
-                "https://api.openai.com/v1/chat/completions",
-                data=body,
-                headers={
-                    "Authorization": f"Bearer {openai_key}",
-                    "Content-Type": "application/json",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode())
-                return data["choices"][0]["message"]["content"].strip(), "openai"
-        except Exception as exc:
-            print(f"[ai_postmortem] OpenAI narrative failed, trying next engine: {exc}", file=sys.stderr)
-
-    anthropic_key = os.environ.get("ANTHROPIC_API_KEY")
-    if anthropic_key:
-        try:
-            body = json.dumps(
-                {
-                    "model": os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5"),
-                    "max_tokens": 300,
-                    "messages": [{"role": "user", "content": prompt}],
-                }
-            ).encode()
-            req = urllib.request.Request(
-                "https://api.anthropic.com/v1/messages",
-                data=body,
-                headers={
-                    "x-api-key": anthropic_key,
-                    "anthropic-version": "2023-06-01",
-                    "Content-Type": "application/json",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode())
-                return data["content"][0]["text"].strip(), "anthropic"
-        except Exception as exc:
-            print(f"[ai_postmortem] Anthropic narrative failed, trying next engine: {exc}", file=sys.stderr)
-
-    return None, "deterministic-physics-engine"
+    for err in errors:
+        print(f"[ai_postmortem] LLM narrative failed: {err}", file=sys.stderr)
+    return (text, engine) if text else (None, "deterministic-physics-engine")
 
 
 def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
@@ -220,7 +177,9 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
 
         try:
             obj = json.loads(msg.data.decode("utf-8"))
-        except Exception:
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(obj, dict):
             continue
 
         rel_s = (msg.log_time - first_ts) / 1e9 if first_ts is not None else 0.0
@@ -241,23 +200,22 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
             logs.append(obj)
             log_times_ns.append(msg.log_time)
 
-    duration_s = ((last_ts - first_ts) / 1e9) if (first_ts and last_ts and last_ts >= first_ts) else 0.0
+    duration_s = (
+        (last_ts - first_ts) / 1e9 if (first_ts is not None and last_ts is not None and last_ts >= first_ts) else 0.0
+    )
 
     # Derive safety-envelope & incident metrics
-    peak_ai_speed = max((float(t.get("ai_cmd_speed_mps", 0.0)) for t in telemetry), default=0.0)
-    peak_actual_speed = max((float(t.get("speed_mps", 0.0)) for t in telemetry), default=0.0)
-    final_speed = float(telemetry[-1].get("speed_mps", 0.0)) if telemetry else 0.0
-    max_latency_ms = max((float(t.get("ai_latency_ms", 0.0)) for t in telemetry), default=0.0)
+    peak_ai_speed = max((_num(t.get("ai_cmd_speed_mps")) for t in telemetry), default=0.0)
+    peak_actual_speed = max((_num(t.get("speed_mps")) for t in telemetry), default=0.0)
+    final_speed = _num(telemetry[-1].get("speed_mps")) if telemetry else 0.0
+    max_latency_ms = max((_num(t.get("ai_latency_ms")) for t in telemetry), default=0.0)
+    # veh_ctrl reports 0.0 ms until the first AI command arrives; those frames are not latencies.
     nominal_latencies = sorted(
-        float(t.get("ai_latency_ms", 0.0))
+        _num(t.get("ai_latency_ms"))
         for t in telemetry
-        if t.get("safety_mode") != "SAFE_STOP_FALLBACK"
+        if t.get("safety_mode") != "SAFE_STOP_FALLBACK" and _num(t.get("ai_latency_ms")) > 0.0
     )
-    p95_nominal_latency_ms = (
-        round(nominal_latencies[int(0.95 * (len(nominal_latencies) - 1))], 2)
-        if nominal_latencies
-        else 0.0
-    )
+    p95_nominal_latency_ms = round(_percentile(nominal_latencies, 95), 2)
     clamped_frames = sum(1 for t in telemetry if t.get("envelope_clamped"))
     fallback_frames = sum(1 for t in telemetry if t.get("safety_mode") == "SAFE_STOP_FALLBACK")
 
@@ -274,15 +232,15 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
                     "rel_s": t["_rel_s"],
                     "from": prev_mode or "INIT",
                     "to": mode,
-                    "speed_mps": round(float(t.get("speed_mps", 0.0)), 2),
-                    "ai_cmd_speed_mps": round(float(t.get("ai_cmd_speed_mps", 0.0)), 2),
+                    "speed_mps": round(_num(t.get("speed_mps")), 2),
+                    "ai_cmd_speed_mps": round(_num(t.get("ai_cmd_speed_mps")), 2),
                 }
             )
             prev_mode = mode
             if mode == "SAFE_STOP_FALLBACK" and first_fallback_s is None:
                 first_fallback_s = t["_rel_s"]
         if first_fallback_s is not None and stopped_after_fallback_s is None:
-            if float(t.get("speed_mps", 1.0)) <= 0.05:
+            if _num(t.get("speed_mps"), 1.0) <= 0.05:
                 stopped_after_fallback_s = t["_rel_s"]
 
     time_to_safe_stop_s = (
@@ -314,9 +272,14 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
 
     root_causes: List[str] = []
     if has_envelope_breach:
+        breach = next((f for f in faults if f.get("fault_kind") == "ENVELOPE_BREACH"), None)
+        if breach is not None and breach.get("reason"):
+            what = f"an out-of-envelope command (veh_ctrl: \"{breach['reason']}\")"
+        else:
+            what = f"an out-of-envelope speed command ({peak_ai_speed:.1f} m/s vs the 14.0 m/s cap)"
         root_causes.append(
-            f"Untrusted AI planner issued out-of-envelope speed command ({peak_ai_speed:.1f} m/s vs 14.0 m/s safe cap); "
-            f"QNX safety controller clamped vehicle velocity to <= {peak_actual_speed:.2f} m/s across {clamped_frames} frames."
+            f"Untrusted AI planner issued {what}; the QNX safety controller kept the vehicle at "
+            f"<= {peak_actual_speed:.2f} m/s and clamped {clamped_frames} frames."
         )
     for rep in sanitizer_reports:
         detail = ", ".join(
@@ -343,9 +306,13 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
     if has_kernel_crash:
         crash_ev = next(f for f in faults if f.get("fault_kind") == "KERNEL_DISCONNECT")
         root_causes.append(
-            f"Abrupt AI planner process death detected via QNX kernel disconnect "
-            f"(source='{crash_ev.get('source')}', pid={crash_ev.get('pid')}) at t=+{crash_ev['_rel_s']:.3f}s; "
-            f"/dev/flightrec sealed an intact CRC-verified MCAP black-box without data loss."
+            f"Abrupt death of '{crash_ev.get('source')}' (pid={crash_ev.get('pid')}) detected via the QNX kernel "
+            f"disconnect at t=+{crash_ev['_rel_s']:.3f}s; "
+            + (
+                "/dev/flightrec sealed the black box and this file passed every CRC check."
+                if parsed.crc_errors == 0 and parsed.chunks_skipped == 0 and parsed.has_valid_footer
+                else "/dev/flightrec sealed the black box, but this copy of the file is damaged (see integrity)."
+            )
         )
     if has_timeout:
         root_causes.append(
@@ -360,11 +327,22 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
     if not root_causes:
         root_causes.append("Nominal operation recorded; no safety-envelope violations or process crashes detected.")
 
+    integrity_ok = (
+        parsed.crc_errors == 0
+        and parsed.chunks_skipped == 0
+        and parsed.has_valid_footer
+        and parsed.truncated_at is None
+        and not parsed.parse_errors
+        and parsed.data_crc_ok is not False
+        and parsed.summary_crc_ok is not False
+    )
     verdict = "SAFE_CONTAINED"
     if peak_actual_speed > 14.5:
         verdict = "UNSAFE_ENVELOPE_EXCEEDED"
-    elif parsed.crc_errors > 0 or not parsed.has_valid_footer:
+    elif not integrity_ok:
         verdict = "RECORDING_INTEGRITY_WARNING"
+    elif not telemetry:
+        verdict = "NO_TELEMETRY"
     elif not faults:
         verdict = "NOMINAL"
 
@@ -384,6 +362,7 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
             "valid_footer": parsed.has_valid_footer,
             "chunks_verified": parsed.chunks_verified,
             "crc_errors": parsed.crc_errors,
+            "chunks_skipped": parsed.chunks_skipped,
         },
         "sanitizer_evidence": [
             {k: v for k, v in rep.items() if k != "_rel_s"} for rep in sanitizer_reports
@@ -396,10 +375,12 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
         llm_text, engine_used = _try_llm_narrative(compact_for_llm)
 
     if not llm_text:
+        crc_note = f"{parsed.chunks_verified} chunks passed CRC, {parsed.crc_errors} failed"
+        if parsed.chunks_unverified:
+            crc_note += f", {parsed.chunks_unverified} carried no CRC"
         llm_text = (
             f"Post-mortem audit verdict: {verdict}. Across {duration_s:.2f}s of QNX 8.0 black-box telemetry "
-            f"({len(parsed.messages)} verified MCAP messages, {parsed.chunks_verified} CRC-checked chunks, "
-            f"0 CRC errors), the system recorded {len(faults)} fault event(s). "
+            f"({len(parsed.messages)} MCAP messages; {crc_note}), the system recorded {len(faults)} fault event(s). "
             + " ".join(root_causes)
         )
 
@@ -407,13 +388,13 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
     series = [
         {
             "t": t["_rel_s"],
-            "x": round(float(t.get("x_m", 0.0)), 3),
-            "y": round(float(t.get("y_m", 0.0)), 3),
-            "yaw": round(float(t.get("heading_rad", 0.0)), 3),
-            "speed": round(float(t.get("speed_mps", 0.0)), 2),
-            "ai_speed": round(float(t.get("ai_cmd_speed_mps", 0.0)), 2),
-            "safe_speed": round(float(t.get("safe_cmd_speed_mps", 0.0)), 2),
-            "latency_ms": round(float(t.get("ai_latency_ms", 0.0)), 1),
+            "x": round(_num(t.get("x_m")), 3),
+            "y": round(_num(t.get("y_m")), 3),
+            "yaw": round(_num(t.get("heading_rad")), 3),
+            "speed": round(_num(t.get("speed_mps")), 2),
+            "ai_speed": round(_num(t.get("ai_cmd_speed_mps")), 2),
+            "safe_speed": round(_num(t.get("safe_cmd_speed_mps")), 2),
+            "latency_ms": round(_num(t.get("ai_latency_ms")), 1),
             "mode": t.get("safety_mode", "NOMINAL"),
         }
         for t in telemetry
@@ -431,9 +412,16 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
         "library": parsed.header.library if parsed.header else "unknown",
         "profile": parsed.header.profile if parsed.header else "unknown",
         "integrity": {
+            "ok": integrity_ok,
             "has_valid_footer": parsed.has_valid_footer,
             "chunks_verified": parsed.chunks_verified,
+            "chunks_unverified": parsed.chunks_unverified,
+            "chunks_skipped": parsed.chunks_skipped,
             "crc_errors": parsed.crc_errors,
+            "data_crc_ok": parsed.data_crc_ok,
+            "summary_crc_ok": parsed.summary_crc_ok,
+            "truncated_at": parsed.truncated_at,
+            "parse_errors": parsed.parse_errors,
             "compression_codecs": parsed.compression_codecs,
             "compression_ratio": comp_ratio,
             "schemas_count": len(parsed.schemas),
@@ -464,6 +452,10 @@ def analyze_mcap(mcap_path: str | Path, use_llm: bool = True) -> Dict[str, Any]:
     }
 
 
+def _crc_word(ok: Optional[bool]) -> str:
+    return "n/a" if ok is None else ("OK" if ok else "MISMATCH")
+
+
 def render_markdown_report(report: Dict[str, Any]) -> str:
     m = report["metrics"]
     integ = report["integrity"]
@@ -475,9 +467,18 @@ def render_markdown_report(report: Dict[str, Any]) -> str:
         f"- **Recorder Library:** `{report['library']}` (profile `{report['profile']}`)",
         f"- **MCAP Integrity:** Footer={'VALID' if integ['has_valid_footer'] else 'MISSING'} · "
         f"Chunks CRC-Verified={integ['chunks_verified']} · CRC Errors={integ['crc_errors']} · "
+        f"Data CRC={_crc_word(integ.get('data_crc_ok'))} · Summary CRC={_crc_word(integ.get('summary_crc_ok'))} · "
         f"Codecs={','.join(integ.get('compression_codecs', ['none']))} ({integ.get('compression_ratio', 1.0)}x) · "
         f"Messages={integ['messages_count']}",
         f"- **Analyzer Engine:** `{report['analysis_engine']}`",
+        *(
+            [f"- **Damage:** {'; '.join(integ['parse_errors'])}"] if integ.get("parse_errors") else []
+        ),
+        *(
+            [f"- **Truncated:** the file ends inside a record at byte {integ['truncated_at']}"]
+            if integ.get("truncated_at") is not None
+            else []
+        ),
         "",
         "## Executive Summary",
         "",
@@ -516,7 +517,8 @@ def render_markdown_report(report: Dict[str, Any]) -> str:
             lines.append(f"- **Recorded:** {rep['ms_before_disconnect']:.1f} ms before the QNX kernel disconnect")
         if rep.get("symbolize_hint"):
             lines.append(f"- **Symbolize on the host:** `{rep['symbolize_hint']}`")
-        lines += ["", "```text", rep["excerpt"], "```"]
+        fence = "````" if "```" in rep["excerpt"] else "```"
+        lines += ["", f"{fence}text", rep["excerpt"], fence]
 
     lines += ["", "## Safety Mode Transitions", "", "| t (s) | From | To | Actual Speed (m/s) | AI Cmd (m/s) |", "| :--- | :--- | :--- | :--- | :--- |"]
     for tr in report["mode_transitions"]:
@@ -528,7 +530,8 @@ def render_markdown_report(report: Dict[str, Any]) -> str:
         lines += ["", "## Recorded QNX Fault Markers (`/flightrec/faults`)", "", "| t (s) | Kind | Source | PID | Reason |", "| :--- | :--- | :--- | :--- | :--- |"]
         for f in report["faults"]:
             lines.append(
-                f"| +{f['_rel_s']:.3f} | `{f.get('fault_kind')}` | `{f.get('source')}` | {f.get('pid')} | {f.get('reason')} |"
+                f"| +{f['_rel_s']:.3f} | `{_md_cell(f.get('fault_kind'))}` | `{_md_cell(f.get('source'))}` | "
+                f"{_md_cell(f.get('pid'))} | {_md_cell(f.get('reason'))} |"
             )
 
     lines.append("")
@@ -541,9 +544,22 @@ def main() -> int:
     parser.add_argument("--json-out", help="Write structured JSON report to this path")
     parser.add_argument("--md-out", help="Write Markdown report to this path")
     parser.add_argument("--no-llm", action="store_true", help="Disable optional external LLM enrichment")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit with status 3 unless the verdict is SAFE_CONTAINED or NOMINAL (for CI and scripts)",
+    )
     args = parser.parse_args()
 
-    report = analyze_mcap(args.mcap, use_llm=not args.no_llm)
+    # Reports can carry LLM text and ASan excerpts that a Windows console code page can't encode.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+    try:
+        report = analyze_mcap(args.mcap, use_llm=not args.no_llm)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"[ai_postmortem] {exc}", file=sys.stderr)
+        return 1
     md = render_markdown_report(report)
 
     if args.json_out:
@@ -552,6 +568,9 @@ def main() -> int:
         Path(args.md_out).write_text(md, encoding="utf-8")
 
     print(md)
+    if args.strict and report["verdict"] not in ("SAFE_CONTAINED", "NOMINAL"):
+        print(f"[ai_postmortem] --strict: verdict is {report['verdict']}", file=sys.stderr)
+        return 3
     return 0
 
 

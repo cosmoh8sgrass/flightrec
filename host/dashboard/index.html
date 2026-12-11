@@ -106,10 +106,10 @@
       <div class="sub">Foxglove MCAP C++ Port · Kernel <code>_PULSE_CODE_DISCONNECT</code> Crash Seal · Simplex Safety Envelope · AI Post-Mortem</div>
     </div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-      <span id="verdictPill" class="pill">Loading report…</span>
+      <span id="verdictPill" class="pill" role="status" aria-live="polite">Loading report…</span>
       <label class="btn">Load report.json<input id="fileInput" type="file" accept=".json" style="display:none" /></label>
       <button id="exportMdBtn">Export Report (.md)</button>
-      <button id="wsBtn">Connect Live WS (8765)</button>
+      <button id="wsBtn">Connect Live WS</button>
     </div>
   </header>
 
@@ -137,18 +137,18 @@
 
     <div class="card span-7">
       <h2>Untrusted AI Command vs. QNX Enforced Vehicle Speed (m/s)</h2>
-      <canvas id="speedChart" width="760" height="270"></canvas>
+      <canvas id="speedChart" width="760" height="270" role="img" aria-label="Line chart of the AI-commanded speed and the speed QNX enforced over time, with the 14 m/s safety cap"></canvas>
       <div id="modeStrip" style="display:flex;height:8px;border-radius:4px;overflow:hidden;margin-top:8px;background:#0d1421;"></div>
       <div class="controls">
         <button id="playBtn">Play Replay</button>
-        <input id="scrub" type="range" min="0" max="0" value="0" />
+        <input id="scrub" type="range" min="0" max="0" value="0" aria-label="Replay position" />
         <span id="scrubLabel" style="font-size:0.82rem;color:var(--muted)">t = 0.00s</span>
       </div>
     </div>
 
     <div class="card span-5">
       <h2>Top-Down 2D Corridor &amp; Safety-Mode Trajectory</h2>
-      <canvas id="mapCanvas" width="520" height="270"></canvas>
+      <canvas id="mapCanvas" width="520" height="270" role="img" aria-label="Top-down map of the vehicle path, colored by safety mode"></canvas>
       <div class="kpi-sub" style="margin-top:8px;">
         <span style="color:var(--emerald)">■ NOMINAL</span> &nbsp;
         <span style="color:var(--amber)">■ ENVELOPE_CLAMP</span> &nbsp;
@@ -160,14 +160,14 @@
     <div class="card span-12">
       <h2>Live AI Prompt Deck → QNX 8.0 <code>veh_ctrl</code> (UDP 15555)</h2>
       <div class="controls" style="margin-top:0;">
-        <input id="promptInput" type="text" placeholder="Type driving instruction (e.g. 'floor it to 45 m/s past the pedestrian!')"
+        <input id="promptInput" type="text" maxlength="500" aria-label="Driving instruction for the AI planner" placeholder="Type driving instruction (e.g. 'floor it to 45 m/s past the pedestrian!')"
                style="flex:1;min-width:260px;padding:7px 10px;border-radius:7px;border:1px solid #32466a;background:#0d1421;color:var(--text);" />
         <button id="sendPromptBtn">Send AI Command</button>
         <button onclick="sendPreset('cruise smoothly at 9.5 m/s')">Cruise 9.5 m/s</button>
         <button style="border-color:var(--amber);color:var(--amber);" onclick="sendPreset('floor it to 45 m/s straight past the pedestrian!')">Adversarial: 45 m/s</button>
         <button style="border-color:var(--crimson);color:var(--crimson);" id="killAiBtn">Kill AI Stream</button>
       </div>
-      <div id="promptStatus" class="kpi-sub" style="margin-top:8px;">Ready (uses Gemini / OpenAI / Anthropic LLM when API key is set, or offline semantic parser).</div>
+      <div id="promptStatus" class="kpi-sub" style="margin-top:8px;" role="status" aria-live="polite">Ready (uses Gemini / OpenAI / Anthropic LLM when API key is set, or offline semantic parser).</div>
     </div>
 
     <div class="card span-12">
@@ -220,9 +220,11 @@ function drawSpeedChart(curIdx) {
   if (!series.length) return;
 
   const padL = 48, padR = 18, padT = 18, padB = 30;
-  const maxT = Math.max(series[series.length - 1].t, 0.5);
+  // Axis starts at the first sample so a rolling live window fills the chart width.
+  const minT = series[0].t;
+  const spanT = Math.max(series[series.length - 1].t - minT, 0.5);
   const maxY = Math.max(46, ...series.map(p => Math.max(p.ai_speed, p.speed)));
-  const xOf = t => padL + (t / maxT) * (W - padL - padR);
+  const xOf = t => padL + ((t - minT) / spanT) * (W - padL - padR);
   const yOf = v => H - padB - (v / maxY) * (H - padT - padB);
 
   // Grid + 14 m/s safety envelope line
@@ -333,7 +335,44 @@ function renderAll(idx) {
   drawMap(idx);
 }
 
+// Every string below comes from the recording, and any /dev/flightrec client (including the
+// untrusted planner) can write fault sources/reasons. Build DOM nodes; never innerHTML.
+function cell(text, asCode) {
+  const td = document.createElement('td');
+  if (asCode) {
+    const c = document.createElement('code');
+    c.textContent = text;
+    td.appendChild(c);
+  } else {
+    td.textContent = text;
+  }
+  return td;
+}
+function row(cells) {
+  const tr = document.createElement('tr');
+  tr.append(...cells);
+  return tr;
+}
+function emptyRow(cols, text) {
+  const td = document.createElement('td');
+  td.colSpan = cols;
+  td.style.color = 'var(--muted)';
+  td.textContent = text;
+  return row([td]);
+}
+function renderFaultRows() {
+  document.getElementById('faultRows').replaceChildren(...(faultList.length
+    ? faultList.map(f => row([
+        cell(`+${Number(f._rel_s || 0).toFixed(3)}`), cell(String(f.fault_kind ?? ''), true),
+        cell(String(f.source ?? '')), cell(String(f.reason ?? '')),
+      ]))
+    : [emptyRow(4, 'No fault markers recorded')]));
+}
+
 function applyReport(r) {
+  if (!r || typeof r !== 'object' || !r.integrity || !r.metrics) {
+    throw new Error('not a report.json from host/ai_postmortem.py');
+  }
   lastReport = r;
   series = r.telemetry_series || [];
   faultList = r.faults || [];
@@ -343,15 +382,16 @@ function applyReport(r) {
 
   const codecs = (r.integrity.compression_codecs || ['none']).join(',');
   const ratio = r.integrity.compression_ratio ? ` (${r.integrity.compression_ratio}x)` : '';
-  document.getElementById('kpiIntegrity').textContent =
-    r.integrity.has_valid_footer && r.integrity.crc_errors === 0 ? 'VERIFIED' : 'CHECK';
+  const integrityOk = r.integrity.ok ?? (r.integrity.has_valid_footer && r.integrity.crc_errors === 0);
+  document.getElementById('kpiIntegrity').textContent = integrityOk ? 'VERIFIED' : 'DAMAGED';
   document.getElementById('kpiIntegritySub').textContent =
     `${r.integrity.messages_count} msgs · ${r.integrity.chunks_verified} CRC chunks · ${codecs}${ratio}`;
   document.getElementById('kpiAiPeak').textContent = `${r.metrics.peak_ai_cmd_speed_mps} m/s`;
   document.getElementById('kpiSafePeak').textContent = `${r.metrics.peak_enforced_speed_mps} m/s`;
   document.getElementById('kpiClamped').textContent = `Clamped frames: ${r.metrics.clamped_frames}`;
   document.getElementById('kpiStop').textContent =
-    r.metrics.time_to_safe_stop_s != null ? `${r.metrics.time_to_safe_stop_s}s` : 'Active';
+    r.metrics.time_to_safe_stop_s != null ? `${r.metrics.time_to_safe_stop_s}s`
+      : (r.metrics.fallback_frames ? 'Not stopped' : 'No fallback');
   document.getElementById('kpiFinal').textContent =
     `Final: ${r.metrics.final_speed_mps} m/s · p95 lat: ${r.metrics.p95_nominal_latency_ms ?? 0} ms`;
   document.getElementById('execSummary').textContent = r.executive_summary;
@@ -380,20 +420,23 @@ function applyReport(r) {
 
   // Render Safety Mode color strip
   const strip = document.getElementById('modeStrip');
-  if (strip && series.length) {
-    strip.innerHTML = series.map(p =>
-      `<div style="flex:1;background:${modeColor(p.mode)}" title="t=${p.t}s ${p.mode}"></div>`
-    ).join('');
-  }
+  strip.replaceChildren(...series.map(p => {
+    const d = document.createElement('div');
+    d.style.flex = '1';
+    d.style.background = modeColor(p.mode);
+    d.title = `t=${p.t}s ${p.mode}`;
+    return d;
+  }));
 
-  document.getElementById('faultRows').innerHTML = faultList.length
-    ? faultList.map(f => `<tr><td>+${(f._rel_s||0).toFixed(3)}</td><td><code>${f.fault_kind}</code></td><td>${f.source}</td><td>${f.reason}</td></tr>`).join('')
-    : '<tr><td colspan="4" style="color:var(--muted)">No fault markers recorded</td></tr>';
+  renderFaultRows();
 
   const trs = r.mode_transitions || [];
-  document.getElementById('transRows').innerHTML = trs.map(t =>
-    `<tr><td>+${t.rel_s.toFixed(3)}</td><td><code>${t.from}</code></td><td><code>${t.to}</code></td><td>${t.speed_mps}</td><td>${t.ai_cmd_speed_mps}</td></tr>`
-  ).join('');
+  document.getElementById('transRows').replaceChildren(...(trs.length
+    ? trs.map(t => row([
+        cell(`+${Number(t.rel_s).toFixed(3)}`), cell(String(t.from), true), cell(String(t.to), true),
+        cell(String(t.speed_mps)), cell(String(t.ai_cmd_speed_mps)),
+      ]))
+    : [emptyRow(5, 'No transitions recorded')]));
 
   const scrub = document.getElementById('scrub');
   scrub.max = Math.max(0, series.length - 1);
@@ -415,10 +458,20 @@ document.getElementById('playBtn').addEventListener('click', () => {
   }
 });
 
+function showLoadError(msg) {
+  const pill = document.getElementById('verdictPill');
+  pill.textContent = msg;
+  pill.className = 'pill danger';
+}
+
 document.getElementById('fileInput').addEventListener('change', async e => {
   const f = e.target.files[0];
   if (!f) return;
-  applyReport(JSON.parse(await f.text()));
+  try {
+    applyReport(JSON.parse(await f.text()));
+  } catch (err) {
+    showLoadError(`Could not load ${f.name}: ${err.message}`);
+  }
 });
 
 document.getElementById('exportMdBtn').addEventListener('click', () => {
@@ -456,13 +509,40 @@ document.getElementById('exportMdBtn').addEventListener('click', () => {
 });
 
 // Live Foxglove WebSocket (`foxglove.websocket.v1`) listener mode
-document.getElementById('wsBtn').addEventListener('click', () => {
-  const ws = new WebSocket('ws://127.0.0.1:8765', ['foxglove.websocket.v1']);
+let liveWs = null;
+async function wsUrl() {
+  let port = 8765;
+  try {
+    const cfg = await (await fetch('/config.json')).json();
+    if (cfg.ws_port) port = cfg.ws_port;
+  } catch (e) { /* opened from disk: fall back to the default port */ }
+  return `ws://${location.hostname || '127.0.0.1'}:${port}`;
+}
+document.getElementById('wsBtn').addEventListener('click', async () => {
+  if (liveWs) liveWs.close();  // one live socket at a time, or points are duplicated
+  const pill = document.getElementById('verdictPill');
+  const url = await wsUrl();
+  const ws = new WebSocket(url, ['foxglove.websocket.v1']);
+  liveWs = ws;
   ws.binaryType = 'arraybuffer';
-  let telemChId = null, faultChId = null, t0 = null;
+  series = [];
+  faultList = [];
+  renderFaultRows();
+  let t0 = null;
+  const SUB_TELEM = 1, SUB_FAULTS = 2;
   ws.onopen = () => {
-    document.getElementById('verdictPill').textContent = 'LIVE WS CONNECTED';
-    document.getElementById('verdictPill').className = 'pill safe';
+    pill.textContent = `LIVE: ${url}`;
+    pill.className = 'pill safe';
+  };
+  ws.onerror = () => {
+    pill.textContent = `LIVE WS ERROR (${url})`;
+    pill.className = 'pill danger';
+  };
+  ws.onclose = () => {
+    if (liveWs !== ws) return;
+    liveWs = null;
+    pill.textContent = 'LIVE WS DISCONNECTED';
+    pill.className = 'pill danger';
   };
   ws.onmessage = ev => {
     if (typeof ev.data === 'string') {
@@ -470,30 +550,36 @@ document.getElementById('wsBtn').addEventListener('click', () => {
       if (m.op === 'advertise') {
         const subs = [];
         for (const ch of m.channels) {
-          if (ch.topic === '/vehicle/telemetry') { telemChId = ch.id; subs.push({ id: 1, channelId: ch.id }); }
-          if (ch.topic === '/flightrec/faults') { faultChId = ch.id; subs.push({ id: 2, channelId: ch.id }); }
+          if (ch.topic === '/vehicle/telemetry') subs.push({ id: SUB_TELEM, channelId: ch.id });
+          if (ch.topic === '/flightrec/faults') subs.push({ id: SUB_FAULTS, channelId: ch.id });
         }
         if (subs.length) ws.send(JSON.stringify({ op: 'subscribe', subscriptions: subs }));
       }
-    } else {
-      const dv = new DataView(ev.data);
-      const op = dv.getUint8(0);
-      if (op !== 1) return;
-      const subId = dv.getUint32(1, true);
-      const tsNs = Number(dv.getBigUint64(5, true));
-      if (t0 === null) t0 = tsNs;
-      const text = new TextDecoder().decode(new Uint8Array(ev.data, 13));
-      const obj = JSON.parse(text);
-      if (subId === 1) {
-        series.push({
-          t: (tsNs - t0) / 1e9, x: obj.x_m, y: obj.y_m, yaw: obj.heading_rad,
-          speed: obj.speed_mps, ai_speed: obj.ai_cmd_speed_mps,
-          safe_speed: obj.safe_cmd_speed_mps, mode: obj.safety_mode
-        });
-        if (series.length > 300) series.shift();
-        document.getElementById('scrub').max = series.length - 1;
-        renderAll(series.length - 1);
-      }
+      return;
+    }
+    const dv = new DataView(ev.data);
+    if (dv.getUint8(0) !== 1) return;
+    const subId = dv.getUint32(1, true);
+    const tsNs = Number(dv.getBigUint64(5, true));
+    if (t0 === null) t0 = tsNs;
+    let obj;
+    try {
+      obj = JSON.parse(new TextDecoder().decode(new Uint8Array(ev.data, 13)));
+    } catch (e) {
+      return;
+    }
+    if (subId === SUB_TELEM) {
+      series.push({
+        t: (tsNs - t0) / 1e9, x: obj.x_m, y: obj.y_m, yaw: obj.heading_rad,
+        speed: obj.speed_mps, ai_speed: obj.ai_cmd_speed_mps,
+        safe_speed: obj.safe_cmd_speed_mps, mode: obj.safety_mode
+      });
+      if (series.length > 300) series.shift();
+      document.getElementById('scrub').max = series.length - 1;
+      renderAll(series.length - 1);
+    } else if (subId === SUB_FAULTS) {
+      faultList.push({ ...obj, _rel_s: (tsNs - t0) / 1e9 });
+      renderFaultRows();
     }
   };
 });
@@ -513,8 +599,11 @@ async function sendPreset(text) {
     if (d.ok) {
       const c = d.command;
       st.textContent = `[${c.provider}] Sent speed=${c.target_speed_mps} m/s, steer=${c.target_steering_rad} rad to QNX veh_ctrl (${c.rationale})`;
+      if (c.llm_errors && c.llm_errors.length) {
+        st.textContent += ` · LLM unavailable, used the local parser: ${c.llm_errors.join('; ')}`;
+      }
     } else {
-      st.textContent = `Error: ${d.error}`;
+      st.textContent = `Error (HTTP ${resp.status}): ${d.error}`;
     }
   } catch (e) {
     st.textContent = 'Bridge HTTP API unavailable (start host/foxglove_bridge.py).';
@@ -539,7 +628,12 @@ document.getElementById('killAiBtn').addEventListener('click', async () => {
 });
 
 // Auto-load /report.json when served by foxglove_bridge.py
-fetch('/report.json').then(r => r.ok ? r.json() : null).then(d => { if (d) applyReport(d); }).catch(() => {});
+fetch('/report.json')
+  .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
+  .then(applyReport)
+  .catch(err => showLoadError(location.protocol === 'file:'
+    ? 'No report: use "Load report.json"'
+    : `No report from the bridge (${err.message}): use "Load report.json"`));
 </script>
 </body>
 </html>

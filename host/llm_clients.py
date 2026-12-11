@@ -17,7 +17,8 @@ import urllib.request
 from typing import List, Optional, Tuple
 
 DEFAULT_MODELS = {
-    "gemini": "gemini-2.5-flash",
+    # gemini-2.5-flash was shut down on 2026-12-01; 3.8 Flash is stable and on the free tier.
+    "gemini": "gemini-3.8-flash",
     "openai": "gpt-4o-mini",
     "anthropic": "claude-haiku-5-5",
 }

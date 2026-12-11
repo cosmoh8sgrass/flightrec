@@ -194,6 +194,10 @@ grep -q "ASan report forwarded to /dev/flightrec: log=ok" /tmp/qnx_recordings_as
 echo "=== /dev/flightrec daemon log ==="
 cat /tmp/qnx_recordings_asan/daemon.log
 grep -q "CRASH DETECTED: Unexpected kernel disconnect" /tmp/qnx_recordings_asan/daemon.log
+if grep -q "recording is incomplete" /tmp/qnx_recordings_asan/daemon.log; then
+  echo "ERROR: flightrec_daemon could not write its recordings (see the ERROR line above)"
+  exit 1
+fi
 
 LIVE_MCAP=$(ls -t /tmp/qnx_recordings_asan/flightrec_live_*.mcap | head -n 1)
 /tmp/qnx_mcap/qnx_mcap_info --verify-crc "$LIVE_MCAP"

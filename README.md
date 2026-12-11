@@ -95,11 +95,13 @@ Full table, run logs and dates: [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ### Without QNX (Linux or WSL2, about 2 minutes)
 
-Builds the port and the recorder for the host, runs the same multi-process crash demo against a UNIX-socket transport, and checks the recordings:
+Builds the port and the recorder for the host, runs the same multi-process crash demo against a UNIX-socket transport, checks the recordings, and runs the tests that need no QNX target:
 
 ```bash
 ./scripts/run_local_demo.sh
 ```
+
+CI runs these on every push, plus the LZ4/Zstd build, the live ASan crash and upstream's test suite ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
 ### Build and run on QNX OS 8.0
 
@@ -145,7 +147,7 @@ In Foxglove Studio or [Lichtblick](https://github.com/lichtblick-suite/lichtblic
 
 ```text
 ports/mcap/        qnx-ports/build-files-style recipe, CMake/pkg-config packaging, qnx_mcap_info, tests
-flightrec/         /dev/flightrec resource manager, client SDK, demo processes, secpol, buildfile
+flightrec/         /dev/flightrec resource manager, client SDK, demo processes, secpol, buildfile, tests
 host/              Foxglove bridge, Mission Control, AI post-mortem, LLM planner, tests (Python stdlib only)
 codelab/           QNX 8.0 codelab with its buggy_sensor.cpp exercise and screenshots
 scripts/           Fetch, cross-build, QEMU, deploy, and the QNX verification sweeps

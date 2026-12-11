@@ -97,6 +97,9 @@ jobs:
           grep -q "ERROR: AddressSanitizer: heap-buffer-overflow" "${OUT}/ai.log"
           grep -q "ASan report forwarded to /dev/flightrec: log=ok" "${OUT}/ai.log"
           grep -q "CRASH DETECTED" "${OUT}/daemon.log"
+          if grep -q "recording is incomplete" "${OUT}/daemon.log"; then
+            echo "flightrec_daemon could not write its recordings"; exit 1
+          fi
           LIVE_MCAP="$(ls -t "${OUT}"/flightrec_live_*.mcap | head -n 1)"
           ./build-ci/qnx_mcap_info --verify-crc "$LIVE_MCAP"
           CRASH_MCAP="$(ls "${OUT}"/incident_*_crash_ai_planner.mcap | head -n 1)"
@@ -107,12 +110,10 @@ jobs:
           python3 host/ai_postmortem.py "$LIVE_MCAP" --no-llm --strict \
             --json-out "${OUT}/report.json" --md-out "${OUT}/report.md"
 
-      - name: Run the Makefile build & SIGSEGV crash demo (scripts/run_local_demo.sh)
+      # Also reruns the daemon and qnx_mcap_info tests on this codec-less build, which
+      # covers the "--compression lz4 without LZ4" refusal.
+      - name: Run the Makefile build, SIGSEGV crash demo & tests (scripts/run_local_demo.sh)
         run: OUT_DIR="${RUNNER_TEMP}/local_demo" ./scripts/run_local_demo.sh
-
-      # The Makefile build has no codecs, so this covers the "--compression lz4 without LZ4" refusal.
-      - name: Drive flightrec_daemon & simulators again on the Makefile build (no codecs)
-        run: FLIGHTREC_BUILD_DIR=build-local python3 -m unittest -v flightrec/tests/test_posix_daemon.py flightrec/tests/test_qnx_mcap_info.py
 
       - name: Verify Codelab ASan & UBSan companion reproducer
         run: |

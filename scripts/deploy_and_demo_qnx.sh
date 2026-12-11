@@ -85,6 +85,10 @@ kill -INT \$DPID
 wait \$DPID
 cat /tmp/qnx_recordings/daemon.log
 grep -q 'CRASH DETECTED' /tmp/qnx_recordings/daemon.log
+if grep -q 'recording is incomplete' /tmp/qnx_recordings/daemon.log; then
+  echo 'ERROR: flightrec_daemon could not write its recordings (see the ERROR line above)'
+  exit 1
+fi
 ls -lh /tmp/qnx_recordings/*.mcap
 LIVE_QNX_MCAP=\$(ls -t /tmp/qnx_recordings/flightrec_live_*.mcap | head -n 1)
 /tmp/qnx_mcap/qnx_mcap_info --verify-crc \"\$LIVE_QNX_MCAP\"

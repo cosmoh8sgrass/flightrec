@@ -4,14 +4,14 @@ Everything below was run on the date shown. QNX rows ran on QNX OS 8.0 in QEMU (
 
 ## Test Status
 
-To run the full local Linux/CI verification suite in one command:
+On Linux or WSL2, this builds with the Makefile, runs the SIGSEGV crash demo and the tests that need no QNX target (CI runs the rest):
 ```bash
 ./scripts/run_local_demo.sh
 ```
 
 | Component | Verified On | Notes |
 | :--- | :--- | :--- |
-| GitHub Actions CI (`.github/workflows/ci.yml`) | Ubuntu 24.04 (`g++ -std=c++17`) | LZ4+Zstd build, relocatable CMake/pkg-config install check, `mcap_qnx_tests` (8/8), upstream `unit_tests.cpp` (28 cases / 1,668 assertions on Linux), live ASan-killed `ai_planner_asan` with its ASan report recorded in the sealed snapshot + `qnx_mcap_info --verify-crc`, Python tests (9/9), codelab ASan+UBSan |
+| GitHub Actions CI (`.github/workflows/ci.yml`) | Ubuntu 24.04 (`g++ -std=c++17`) | LZ4+Zstd CMake build, relocatable CMake/pkg-config install check, `mcap_qnx_tests` (8/8), upstream `unit_tests.cpp` (28 cases / 1,668 assertions on Linux), 13 daemon/`flightrec_ctl`/simulator tests over the real socket protocol and 5 `qnx_mcap_info` tests on damaged files (on both the CMake and the codec-less Makefile build), live ASan-killed `ai_planner_asan` with its ASan report read back from the sealed snapshot, `qnx_mcap_info --verify-crc` on the live and crash recordings, 17 host Python tests (reader, analyzer, bridge), the Makefile SIGSEGV demo, codelab ASan + UBSan + UBSan trap, the build-files LZ4/Zstd layout test |
 | Codelab frontmatter & schema | QNX `codelab-meta.js` | 0 warnings, `status: published` valid |
 | Native QNX SDP 8.0 cross-compile (`q++` gcc 12.2.0, `resmgr_qnx.cpp`) | **QNX SDP 8.0** (`com.qnx.qnx800` 8.0.0.00141) | All 8+ binaries build cleanly with 0 errors |
 | `liblz4` 1.10.0 + `libzstd` 1.5.6 + `qnx-mcap` (`./scripts/build_qnx_compression.sh all`) | **QNX SDP 8.0**, `x86_64` **and** `aarch64le` | Cross-compiled for both architectures (`aarch64le` enables `-march=armv8-a+crc` opt-out) |

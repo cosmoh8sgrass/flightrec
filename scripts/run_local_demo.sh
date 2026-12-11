@@ -12,6 +12,12 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 MCAP_DIR="${MCAP_DIR:-${REPO_ROOT}/third_party/mcap}"
 BUILD_DIR="${BUILD_DIR:-${REPO_ROOT}/build-local}"
 OUT_DIR="${OUT_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/flightrec_demo.XXXXXX")}"
+# make runs with -C "${REPO_ROOT}" and the tests from the repo root, so relative
+# paths given by the caller would point somewhere else there.
+abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "${PWD}" "$1" ;; esac; }
+MCAP_DIR="$(abspath "${MCAP_DIR}")"
+BUILD_DIR="$(abspath "${BUILD_DIR}")"
+OUT_DIR="$(abspath "${OUT_DIR}")"
 FLIGHTREC_COMPRESSION="${FLIGHTREC_COMPRESSION:-none}"
 POSTTRIGGER_MS="${POSTTRIGGER_MS:-0}"
 # A per-run socket, so two demos on one machine don't unlink each other's transport.
@@ -97,6 +103,9 @@ DPID=""
 echo "--- Daemon log ---"
 cat "${OUT_DIR}/daemon.log"
 grep -q "CRASH DETECTED" "${OUT_DIR}/daemon.log" || { echo "Daemon did not detect the crash" >&2; exit 1; }
+if grep -q "recording is incomplete" "${OUT_DIR}/daemon.log"; then
+  echo "The daemon could not write its recordings (see the ERROR line above)" >&2; exit 1
+fi
 echo "--- Generated MCAP files ---"
 ls -lh "${OUT_DIR}"/*.mcap
 CRASH_MCAP="$(ls "${OUT_DIR}"/incident_*_crash_ai_planner.mcap 2>/dev/null | head -n 1)"
@@ -107,8 +116,10 @@ LIVE_MCAP="$(ls -t "${OUT_DIR}"/flightrec_live_*.mcap | head -n 1)"
 "${BUILD_DIR}/qnx_mcap_info" --verify-crc "${LIVE_MCAP}"
 "${BUILD_DIR}/qnx_mcap_info" --verify-crc "${CRASH_MCAP}"
 
-echo "=== 5/5 Running Python MCAP/WebSocket tests & AI Post-Mortem ==="
+echo "=== 5/5 Running Python MCAP/WebSocket tests, daemon & qnx_mcap_info tests, AI Post-Mortem ==="
 (cd "${REPO_ROOT}" && FLIGHTREC_TEST_DIR="${OUT_DIR}" python3 -m unittest -v host.tests.test_mcap_and_analyzer)
+(cd "${REPO_ROOT}" && FLIGHTREC_BUILD_DIR="${BUILD_DIR}" python3 -m unittest -v \
+  flightrec/tests/test_posix_daemon.py flightrec/tests/test_qnx_mcap_info.py)
 
 python3 "${REPO_ROOT}/host/ai_postmortem.py" "${LIVE_MCAP}" --no-llm --strict \
   --json-out "${OUT_DIR}/report.json" \

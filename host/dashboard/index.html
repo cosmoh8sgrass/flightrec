@@ -541,11 +541,16 @@ function applyReport(r) {
   document.getElementById('kpiAiPeak').textContent = `${r.metrics.peak_ai_cmd_speed_mps} m/s`;
   document.getElementById('kpiSafePeak').textContent = `${r.metrics.peak_enforced_speed_mps} m/s`;
   document.getElementById('kpiClamped').textContent = `Clamped frames: ${r.metrics.clamped_frames}`;
+  // A recording whose last tick is still in SAFE_STOP_FALLBACK was cut off mid-stop
+  // (a short post-trigger window, or the run ended). That is not a vehicle that failed to stop.
+  const stopped = r.metrics.time_to_safe_stop_s != null;
+  const cutOffBraking = !stopped && series.length > 0 && series[series.length - 1].mode === 'SAFE_STOP_FALLBACK';
   document.getElementById('kpiStop').textContent =
-    r.metrics.time_to_safe_stop_s != null ? `${r.metrics.time_to_safe_stop_s}s`
-      : (r.metrics.fallback_frames ? 'Not stopped' : 'No fallback');
+    stopped ? `${r.metrics.time_to_safe_stop_s}s`
+      : !r.metrics.fallback_frames ? 'No fallback'
+      : cutOffBraking ? 'Still braking' : 'Not stopped';
   document.getElementById('kpiFinal').textContent =
-    `Final: ${r.metrics.final_speed_mps} m/s · p95 lat: ${r.metrics.p95_nominal_latency_ms ?? 0} ms`;
+    `${cutOffBraking ? 'Recording ends at' : 'Final:'} ${r.metrics.final_speed_mps} m/s · p95 lat: ${r.metrics.p95_nominal_latency_ms ?? 0} ms`;
   document.getElementById('execSummary').textContent = r.executive_summary;
 
   const san = (r.sanitizer_reports || [])[0];

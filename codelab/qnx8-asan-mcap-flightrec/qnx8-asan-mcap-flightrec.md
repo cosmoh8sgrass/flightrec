@@ -315,14 +315,14 @@ ssh -p 2222 root@127.0.0.1 '
 set -e
 rm -f /tmp/qnx_recordings/*.mcap
 /tmp/qnx_mcap/flightrec_daemon --out-dir /tmp/qnx_recordings --device /dev/flightrec \
-    --compression lz4 --posttrigger-ms 1800 --live-port 9876 \
+    --compression lz4 --posttrigger-ms 3000 --live-port 9876 \
     > /tmp/qnx_recordings/daemon.log 2>&1 &
 DPID=$!
 sleep 0.8
 
-/tmp/qnx_mcap/veh_ctrl --duration-ms 6800 > /tmp/qnx_recordings/veh.log 2>&1 &
+/tmp/qnx_mcap/veh_ctrl --duration-ms 12000 > /tmp/qnx_recordings/veh.log 2>&1 &
 VPID=$!
-/tmp/qnx_mcap/perception_sim --duration-ms 6800 > /tmp/qnx_recordings/perc.log 2>&1 &
+/tmp/qnx_mcap/perception_sim --duration-ms 12000 > /tmp/qnx_recordings/perc.log 2>&1 &
 PPID_S=$!
 
 # Launch ASan-instrumented ai_planner with ASLR disabled (on -ad):
@@ -361,7 +361,9 @@ CRASH_MCAP=$(ls /tmp/qnx_recordings/incident_*_crash_ai_planner.mcap | head -n 1
 '
 ```
 
-Output from QNX OS 8.0 `x86_64` in QEMU (Dec 12 2026, via `scripts/verify_qnx_phase4.sh`, which runs the same sequence with `--out-dir /tmp/qnx_recordings_asan`), trimmed. ASan stops the planner at its 21-byte write into a 20-byte object. Before the process aborts, the error callback sends the report into `/dev/flightrec`; because the process then dies without unregistering, the kernel's disconnect pulse makes `/dev/flightrec` seal the black box with the report already inside:
+Two numbers in that command decide what the black box ends up holding. `--posttrigger-ms 3000` makes `/dev/flightrec` keep recording for 3 s after a fault before it seals the snapshot. `veh_ctrl` gives up on a silent planner after 350 ms and then needs 2.15 s to brake from 14 m/s, so a shorter window seals a snapshot in which the vehicle is still moving. `--duration-ms 12000` keeps the controller and the perception process running until after the stop: on the target, the ASan planner's first command arrives about 3 s into the run and it crashes 3 s after that.
+
+Output from QNX OS 8.0 `x86_64` in QEMU (Dec 12 2026, via `scripts/verify_qnx_phase4.sh`, which runs the same sequence with `--out-dir /tmp/qnx_recordings_asan`), trimmed. That run still used shorter settings (`--duration-ms 6800`, `--posttrigger-ms 1800`), so your record counts will be higher and your snapshot will include the stop. ASan stops the planner at its 21-byte write into a 20-byte object. Before the process aborts, the error callback sends the report into `/dev/flightrec`; because the process then dies without unregistering, the kernel's disconnect pulse makes `/dev/flightrec` seal the black box with the report already inside:
 
 ```text
 [ai_planner] Sequence phase 3: triggering intentional heap-buffer-overflow (ASan)!

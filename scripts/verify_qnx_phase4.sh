@@ -9,10 +9,11 @@ set -euo pipefail
 #   2. Upstream foxglove/mcap Catch2 unit test suite (`mcap_upstream_unit_tests`: up to 27
 #      non-Linux test cases; handles small non-sparse QEMU /tmp gracefully for the >2GiB case).
 #   3. Unified Codelab demo: ASan-instrumented `ai_planner_asan --fault-mode sequence-asan`
-#      launched under `on -ad` live against `/dev/flightrec` (--compression lz4 --posttrigger-ms 1800),
+#      launched under `on -ad` live against `/dev/flightrec` (--compression lz4 --posttrigger-ms 3000),
 #      proving ASan kills ai_planner_asan -> QNX delivers _PULSE_CODE_DISCONNECT ->
 #      /dev/flightrec seals intact LZ4 snapshots -> qnx_mcap_info --verify-crc PASS ->
-#      ai_postmortem.py SAFE_CONTAINED.
+#      ai_postmortem.py SAFE_CONTAINED, with the vehicle at a standstill in the live recording
+#      and in the sealed crash snapshot.
 #   4. Optional: set VERIFY_AARCH64_QEMU=1 to also boot QNX OS 8.0 aarch64le in
 #      qemu-system-aarch64 and run mcap_qnx_tests + mcap_upstream_unit_tests on ARM64!
 
@@ -143,8 +144,11 @@ scp "${SCP_OPTS[@]}" \
 ssh "${SSH_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}" '
 set -e
 rm -f /tmp/qnx_recordings_asan/*.mcap /tmp/qnx_recordings_asan/*.log
+# The window after a fault has to cover the whole safe stop, or the crash snapshot ends
+# with the vehicle still moving: 350 ms until veh_ctrl gives up on the planner, then
+# 2.15 s of braking from 14 m/s at 6.5 m/s2.
 /tmp/qnx_mcap/flightrec_daemon --out-dir /tmp/qnx_recordings_asan --device /dev/flightrec \
-  --compression lz4 --posttrigger-ms 1800 --live-port 0 > /tmp/qnx_recordings_asan/daemon.log 2>&1 &
+  --compression lz4 --posttrigger-ms 3000 --live-port 0 > /tmp/qnx_recordings_asan/daemon.log 2>&1 &
 DPID=$!
 i=0
 while [ ! -e /dev/flightrec ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
@@ -154,9 +158,12 @@ if [ ! -e /dev/flightrec ] || ! kill -0 $DPID 2>/dev/null; then
   exit 1
 fi
 
-/tmp/qnx_mcap/veh_ctrl --duration-ms 6800 > /tmp/qnx_recordings_asan/veh.log 2>&1 &
+# In the Dec 12 recording the first planner command reached veh_ctrl 3.1 s into the run,
+# the crash came 3 s after that and the stop takes 2.5 s more. With 6.8 s the recording
+# ended 0.75 s after the crash, at 12 m/s.
+/tmp/qnx_mcap/veh_ctrl --duration-ms 12000 > /tmp/qnx_recordings_asan/veh.log 2>&1 &
 VPID=$!
-/tmp/qnx_mcap/perception_sim --duration-ms 6800 > /tmp/qnx_recordings_asan/perc.log 2>&1 &
+/tmp/qnx_mcap/perception_sim --duration-ms 12000 > /tmp/qnx_recordings_asan/perc.log 2>&1 &
 PPID_S=$!
 LD_LIBRARY_PATH=/tmp/qnx_mcap:/usr/lib:/lib \
   on -ad /tmp/qnx_mcap/ai_planner_asan --fault-mode sequence-asan --fault-after-ms 1500 --duration-ms 5500 \
@@ -264,6 +271,9 @@ python3 "${REPO_ROOT}/host/ai_postmortem.py" "${CRASH_LOCAL}" --no-llm \
   --json-out "${LOCAL_ASAN_OUT}/crash_report.json" \
   --md-out "${LOCAL_ASAN_OUT}/crash_report.md" > /dev/null
 sed -n '/AddressSanitizer Report Recovered/,/^```$/p;/Faulting code/,/^```$/p' "${LOCAL_ASAN_OUT}/crash_report.md"
+# SAFE_CONTAINED only says the speed limit held. The stop itself must be in both files:
+# the snapshot is the black box an investigator gets.
+python3 "${REPO_ROOT}/scripts/check_safe_stop.py" "${LOCAL_ASAN_OUT}/report.json" "${LOCAL_ASAN_OUT}/crash_report.json"
 python3 - "${LOCAL_ASAN_OUT}/crash_report.json" <<'PYEOF'
 import json, sys
 rep = json.load(open(sys.argv[1]))["sanitizer_reports"][0]

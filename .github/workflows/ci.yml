@@ -79,8 +79,10 @@ jobs:
           OUT="${RUNNER_TEMP}/ci_flightrec"
           SOCK="${OUT}/flightrec.sock"
           mkdir -p "${OUT}"
+          # 3000 ms after a fault covers the whole safe stop (350 ms deadline + 2.15 s of braking),
+          # so the crash snapshot ends with the vehicle at a standstill.
           ./build-ci/flightrec_daemon --out-dir "${OUT}" --device "${SOCK}" --compression lz4 \
-            --posttrigger-ms 1800 --live-port 0 > "${OUT}/daemon.log" 2>&1 &
+            --posttrigger-ms 3000 --live-port 0 > "${OUT}/daemon.log" 2>&1 &
           DPID=$!
           for _ in $(seq 50); do [ -S "${SOCK}" ] && break; sleep 0.1; done
           [ -S "${SOCK}" ] || { cat "${OUT}/daemon.log"; exit 1; }
@@ -114,6 +116,9 @@ jobs:
           FLIGHTREC_TEST_DIR="${OUT}" FLIGHTREC_EXPECT_ASAN=1 python3 -m unittest -v host.tests.test_mcap_and_analyzer
           python3 host/ai_postmortem.py "$LIVE_MCAP" --no-llm --strict \
             --json-out "${OUT}/report.json" --md-out "${OUT}/report.md"
+          python3 host/ai_postmortem.py "$CRASH_MCAP" --no-llm --json-out "${OUT}/crash_report.json" > /dev/null
+          # SAFE_CONTAINED only says the speed limit held; the stop must be in both recordings.
+          python3 scripts/check_safe_stop.py "${OUT}/report.json" "${OUT}/crash_report.json"
           # The static replay must load and must not carry the runner's paths.
           ./scripts/build_replay_site.sh "$LIVE_MCAP" "${OUT}/site"
           for f in index.html report.json recording.mcap foxglove_layout.json; do

@@ -9,7 +9,9 @@ Recorded by `/dev/flightrec` on QNX OS 8.0 `x86_64` (QEMU/KVM) on Dec 12, 2026, 
 | `report.json`, `report.md` | The same report as `scripts/build_replay_site.sh` writes it for the static Mission Control replay. The Pages workflow uses it, because GitHub's runners have no QNX toolchain to resolve the frames |
 | `symbolized.txt` | `ntox86_64-addr2line -Cfpe ai_planner_asan 0x37396 0x37269` on the host build of `ai_planner_asan`: both frames resolve to `trigger_heap_overflow` in `flightrec/sim/ai_planner.cpp` |
 
-The planner crashed at +6.14 s and the simulators were set to stop at 6.9 s, so the recording ends 0.75 s after the crash, while `veh_ctrl` is braking in `SAFE_STOP_FALLBACK` (12.05 m/s). The report therefore says the safe stop was not reached in this recording.
+The planner crashed at +6.14 s and the simulators were set to stop at 6.9 s, so the recording ends 0.75 s after the crash, while `veh_ctrl` is braking in `SAFE_STOP_FALLBACK` (12.05 m/s). The report therefore says the safe stop was not reached in this recording, and Mission Control shows *Still braking*.
+
+`scripts/verify_qnx_phase4.sh` has since been changed to run for 12 s with a 3 s post-trigger window, and to fail unless the stop is in both the live recording and the crash snapshot (`scripts/check_safe_stop.py`). On Linux, with the planner started 3.1 s late to match the timing above, the snapshot then ends with the vehicle at rest, 2.1 s after `SAFE_STOP_FALLBACK`. This sample predates that change; a QNX run with the new settings has not been made yet.
 
 Look at it without a QNX target:
 

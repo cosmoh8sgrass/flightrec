@@ -20,7 +20,8 @@ defaults:
 
 jobs:
   verify-port-and-stack:
-    runs-on: ubuntu-24.04
+    # GitHub-hosted minutes are blocked on this private repo; instabox's runner is Ubuntu 24.04 too.
+    runs-on: instabox-medium
     # A hung daemon or simulator must not hold a runner for the 6-hour default.
     timeout-minutes: 30
     steps:

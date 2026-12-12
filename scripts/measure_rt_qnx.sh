@@ -22,7 +22,7 @@ COMMON_SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o 
 SSH_OPTS=(-p "${QNX_SSH_PORT}" "${COMMON_SSH_OPTS[@]}")
 SCP_OPTS=(-P "${QNX_SSH_PORT}" "${COMMON_SSH_OPTS[@]}")
 
-for b in flightrec_daemon flightrec_ctl veh_ctrl ai_planner cpu_load; do
+for b in flightrec_daemon flightrec_ctl veh_ctrl ai_planner cpu_load qnx_mcap_info; do
   if [ ! -f "${BUILD_DIR}/${b}" ]; then
     echo "ERROR: ${BUILD_DIR}/${b} not found. Run ./scripts/build_qnx.sh x86_64 first."
     exit 1
@@ -33,7 +33,7 @@ mkdir -p "${LOCAL_OUT}"
 ssh "${SSH_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}" "mkdir -p /tmp/qnx_mcap"
 scp "${SCP_OPTS[@]}" \
   "${BUILD_DIR}/flightrec_daemon" "${BUILD_DIR}/flightrec_ctl" "${BUILD_DIR}/veh_ctrl" \
-  "${BUILD_DIR}/ai_planner" "${BUILD_DIR}/cpu_load" "${SCRIPT_DIR}/measure_rt.sh" \
+  "${BUILD_DIR}/ai_planner" "${BUILD_DIR}/cpu_load" "${BUILD_DIR}/qnx_mcap_info" "${SCRIPT_DIR}/measure_rt.sh" \
   "${SCRIPT_DIR}/check_reconnect.sh" "${QNX_USER}@${QNX_HOST_IP}:/tmp/qnx_mcap/"
 # The recorder-restart check comes first: it is quick and fails loudly.
 ssh "${SSH_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}" \

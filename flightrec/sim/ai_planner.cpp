@@ -16,7 +16,6 @@
 #include <sstream>
 #include <string>
 #include <thread>
-
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>

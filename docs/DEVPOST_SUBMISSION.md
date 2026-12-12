@@ -22,8 +22,8 @@ Paste each section into the Devpost field with the same name. Items in `⟨angle
 | 2 | [`docs/media/gallery-2-architecture.png`](media/gallery-2-architecture.png) | Four processes on QNX: the recorder runs at each sender's priority, and the kernel tells it when a process dies |
 | 3 | [`qnx8-3d-envelope-clamp.png`](../codelab/qnx8-asan-mcap-flightrec/img/qnx8-3d-envelope-clamp.png) | A QNX 8.0 recording in Lichtblick: the AI asks for 42.5 m/s, `veh_ctrl` holds the car at 14.0 |
 | 4 | [`qnx8-3d-safe-stop.png`](../codelab/qnx8-asan-mcap-flightrec/img/qnx8-3d-safe-stop.png) | Two seconds later: the planner crashed and missed its deadline, so `veh_ctrl` brakes to a stop |
-| 5 | [`mission-control.png`](../codelab/qnx8-asan-mcap-flightrec/img/mission-control.png) `⟨retake from the phase5 QNX sample⟩` | Mission Control on the QNX recording: real-time evidence through the crash and the line that crashed |
-| 6 | `⟨terminal screenshot from the QNX run⟩` | On QNX: ASan stops the planner, the kernel's disconnect pulse seals the black box, every CRC passes |
+| 5 | [`docs/media/gallery-5-mission-control.png`](media/gallery-5-mission-control.png) | Mission Control on the QNX recording: real-time evidence through the crash and the line that crashed |
+| 6 | [`docs/media/gallery-6-qnx-run.png`](media/gallery-6-qnx-run.png) | On QNX: ASan stops the planner, the kernel's disconnect pulse seals the black box, every CRC passes |
 
 ---
 
@@ -105,7 +105,7 @@ Robots and cars now put an AI model next to a safety controller. The AI proposes
 - **QNX's own markets.** QNX runs in more than 275 million vehicles ([QNX, Dec 2025](https://www.automotiveworld.com/news/qnx-software-now-embedded-in-275-million-vehicles/)). QNX's functional-safety platform for robots exists to run safety systems and AI workloads on one machine ([QNX with Intel and NexCOBOT](https://builders.intel.com/docs/networkbuilders/qnx-launches-functional-safety-platform-to-consolidate-safety-systems-and-ai-workloads-1744112782.pdf)). That is the setup this demo models.
 - **Regulation asks for automatic logs.** The EU AI Act requires high-risk AI systems to "technically allow for the automatic recording of events (logs) over the lifetime of the system" ([Article 12](https://ai-act-service-desk.ec.europa.eu/en/ai-act/article-12)), and AI that acts as a safety component of machinery can fall in that class ([Annex I](https://ai-act-service-desk.ec.europa.eu/en/ai-act/annex-1)). For cars, UN Regulation No. 157 requires automated lane keeping systems to store events such as minimum risk manoeuvres ([R157 in the EU Official Journal](https://eur-lex.europa.eu/eli/reg/2021/389/oj/eng)).
 - **The format teams already use.** MCAP is the default ROS 2 bag format ([rosbag2](https://github.com/ros2/rosbag2/blob/rolling/README.md)), and Foxglove and Lichtblick open our recordings with no converter. Our channels carry JSON with JSON Schema, so `ros2 bag play` would need ROS message types first (see *What's next*).
-- **Why it has to be QNX.** On a general-purpose OS a logger runs at its own priority, so a safety loop's logging call can wait behind whatever the logger is busy with. We measured it on Linux with the same binaries (`scripts/measure_rt.sh`, `docs/RT_MEASUREMENT.md`): with a medium-priority CPU hog, the `SCHED_FIFO` 24 controller blocked for 4.6 s in one logging call and missed 128 of its 200 periods. ⟨QNX row: same scenario, ticks and missed periods⟩ Here the controller's messages run at the controller's priority, disk I/O never runs on its time, and crash detection comes from the kernel. The recording itself carries the proof: the controller's jitter and logging cost for every tick, including the ticks while the crash snapshot was sealed.
+- **Why it has to be QNX.** On a general-purpose OS a logger runs at its own priority, so a safety loop's logging call can wait behind whatever the logger is busy with. We measured it on Linux with the same binaries (`scripts/measure_rt.sh`, `docs/RT_MEASUREMENT.md`): with a medium-priority CPU hog, the `SCHED_FIFO` 24 controller blocked for 4.6 s in one logging call and missed 128 of its 200 periods. On QNX, in the same scenario with the hog on every CPU, it kept all 201 ticks, missed 0 periods, and its worst logging call took 3.1 ms; the recorder's own log shows the controller's messages handled at 24 although its receive thread was started at 20. Here the controller's messages run at the controller's priority, disk I/O never runs on its time, and crash detection comes from the kernel. The recording itself carries the proof: the controller's jitter and logging cost for every tick, including the ticks while the crash snapshot was sealed.
 
 ## Challenges we ran into
 
@@ -181,17 +181,20 @@ CRC32 Verification: 11 chunks CRC-verified, 674 messages decoded, 0 errors -> PA
 Verdict: SAFE_CONTAINED · Codecs=lz4 (10.05x) · CRC Errors=0
 
 # Phase 5: the planner's own ASan report is inside the sealed black box
-[flightrec] ASan report forwarded to /dev/flightrec: log=ok (2625 bytes), fault marker=ok
+[veh_ctrl] Control loop: 137 ticks at 20 Hz, wake-up jitter p50=889 p99=2023 max=2325 us; /dev/flightrec logging p50=368 p99=1408 max=4118 us per tick; 0 overruns
+[flightrec] ASan report forwarded to /dev/flightrec: log=ok (2626 bytes), fault marker=ok
+[flightrec] Priority inheritance: 'ai_planner' (pid 4366361) sent at priority 10; /dev/flightrec handled it at priority 10 (lowest of its first 8 messages)
+[flightrec] Priority inheritance: 'veh_ctrl' (pid 4366358) sent at priority 24; /dev/flightrec handled it at priority 24 (lowest of its first 8 messages)
+[flightrec] Priority inheritance: 'perception_sim' (pid 4366359) sent at priority 10; /dev/flightrec handled it at priority 10 (lowest of its first 8 messages)
 Recording         : OK
 $ qnx_mcap_info --verify-crc incident_002_crash_ai_planner.mcap
 Data section CRC  : PASS
 Summary CRC       : PASS
-CRC32 Verification: 10 chunks CRC-verified, 648 messages decoded, 0 errors -> PASS
-$ ntox86_64-addr2line -Cfpe ai_planner_asan 0x2e706 0x2e5d9
-(anonymous namespace)::trigger_heap_overflow(char const*) at flightrec/sim/ai_planner.cpp:64
+CRC32 Verification: 11 chunks CRC-verified, 684 messages decoded, 0 errors -> PASS
+[OK] ntox86_64-addr2line on ai_planner_asan: flightrec/sim/ai_planner.cpp:65: std::memcpy(const_cast<char*>(pkt->label), const_cast<const char*>(src), len);
 
-⟨from the next QNX run: the veh_ctrl "Control loop: ..." line, the three
-"Priority inheritance:" lines, and the post-mortem's "[OK] addr2line ...: ai_planner.cpp:64" line⟩
+# Controller under a SCHED_FIFO 15 CPU hog (measure_rt_qnx.sh)
+| load | 201 | 252 / 1166 / 1612 | 274 / 1422 / 3145 | 0 | - | 0 | 0 |
 
 # Codelab step 2
 $ on -ad ./buggy_sensor_asan

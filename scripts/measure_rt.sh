@@ -69,10 +69,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT TERM
 
-# Number right after $2 in $1 ("" if absent).
+# Number right after $2 in $1 ("" if absent). Copies the arguments first: QNX's ksh
+# expands ${1#*"$2"} to nothing inside a function, which left every cell of the first
+# QNX summary empty.
 num_after() {
-  _v=${1#*"$2"}
-  [ "$_v" = "$1" ] && { echo ""; return; }
+  _s=$1 _p=$2
+  _v=${_s#*"$_p"}
+  [ "$_v" = "$_s" ] && { echo ""; return; }
   echo "${_v%%[!0-9]*}"
 }
 

@@ -24,7 +24,7 @@ A hands-on [codelab](codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.m
 
 ![QNX 8.0 recording in 3D: ego vehicle clamped to 14.0 m/s while the untrusted planner asks for 42.5 m/s](codelab/qnx8-asan-mcap-flightrec/img/qnx8-3d-envelope-clamp.png)
 
-![Mission Control replaying the crash snapshot sealed on QNX 8.0, with the ASan report recovered from the black box](codelab/qnx8-asan-mcap-flightrec/img/mission-control.png)
+![Mission Control replaying the crash snapshot sealed on QNX 8.0: the controller's timing through the crash, and the ASan report recovered from the black box with the faulting line](codelab/qnx8-asan-mcap-flightrec/img/mission-control.png)
 
 - **Target:** QNX SDP 8.0 on `x86_64` (QEMU/KVM) and `aarch64le` (`qemu-system-aarch64`)
 - **Toolchain:** `q++` / `qcc` (`gcc_ntox86_64`, `gcc_ntoaarch64le`, C++17), CMake 3.16+, QNX recursive make (`qconfig.mk` / `qtargets.mk`)
@@ -109,8 +109,12 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Live ASan crash → `/dev/flightrec` | 674/674 messages, 0 ring drops, 3 snapshots sealed, `qnx_mcap_info --verify-crc` 0 errors, post-mortem `SAFE_CONTAINED` |
 | `/dev/flightrec` handler + enqueue time (`ClockCycles()`) | p50 7.67 µs, p99 194.54 µs (QEMU/KVM) |
 | Codelab: ASan, UBSan, UBSan trap mode, `librcheck` | All four catch their bug on the target |
-| ASan report recorded in the sealed snapshot | On the target: `ASan report forwarded to /dev/flightrec: log=ok`, `qnx_mcap_info --topic /flightrec/logs` reads it back from the crash snapshot, and its frames resolve with `ntox86_64-addr2line` to `trigger_heap_overflow` in `ai_planner.cpp`. The snapshot is committed in [`samples/qnx8-asan/`](samples/qnx8-asan/). Also checked in CI on every push (Linux) |
+| ASan report recorded in the sealed snapshot | On the target: `ASan report forwarded to /dev/flightrec: log=ok`, `qnx_mcap_info --topic /flightrec/logs` reads it back from the crash snapshot, and the post-mortem resolves its frames itself: `[OK] ntox86_64-addr2line on ai_planner_asan: flightrec/sim/ai_planner.cpp:65: std::memcpy(...)`. The snapshot is committed in [`samples/qnx8-asan/`](samples/qnx8-asan/). Also checked in CI on every push (Linux) |
 | Recording CRCs and recorder health | `qnx_mcap_info --verify-crc`: chunk, data-section and summary CRCs all pass on the live recording and the crash snapshot; `flightrec_ctl status` reports `Recording : OK` |
+| Priority inheritance, checked by the recorder | Receive thread started at 20. `'veh_ctrl' ... sent at priority 24; /dev/flightrec handled it at priority 24`; `perception_sim` and `ai_planner` 10 and 10 |
+| Controller under a `SCHED_FIFO` 15 CPU hog | QNX: **201 of 201 ticks, 0 missed periods**, worst logging call 3.1 ms. Linux, same binaries: 128 of 200 periods missed, one logging call blocked 4.6 s ([RT_MEASUREMENT.md](docs/RT_MEASUREMENT.md)) |
+| `veh_ctrl`'s own loop during the crash demo | `Control loop: 137 ticks at 20 Hz, wake-up jitter p50=889 p99=2023 max=2325 us; /dev/flightrec logging p50=368 p99=1408 max=4118 us per tick; 0 overruns` |
+| Untrusted planner flood; recorder killed and restarted | 560,196 of 561,884 flood writes refused (`EAGAIN`), controller missed nothing; after `SIGKILL`, `veh_ctrl` re-registered: `/dev/flightrec back after 2000 ms; 41 ticks were not recorded` |
 
 Full table, run logs and dates: [docs/VERIFICATION.md](docs/VERIFICATION.md).
 

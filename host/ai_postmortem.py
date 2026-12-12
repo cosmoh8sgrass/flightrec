@@ -39,7 +39,8 @@ _SAN_SYM_FRAME_RE = re.compile(r"^\s*#(\d+) 0x[0-9a-fA-F]+ in (.+?) (\S+?):(\d+)
 _SAN_RAW_FRAME_RE = re.compile(r"^\s*#(\d+) 0x[0-9a-fA-F]+\s+(?:in (\S+) )?\(([^)+]+)\+(0x[0-9a-fA-F]+)\)")
 _RUNTIME_MODULE_HINTS = ("libasan", "libubsan", "libc.so", "libc++", "libstdc++", "ld-linux", "libgcc")
 # addr2line -Cfp output: "trigger_heap_overflow(char const*) at /src/ai_planner.cpp:64 (discriminator 1)"
-_ADDR2LINE_RE = re.compile(r"^(?P<func>.+?) at (?P<file>\S+?):(?P<line>\d+)(?: \(discriminator \d+\))?$")
+# The file can contain spaces (a checkout under "My Projects/"), so it runs to the last ":<line>".
+_ADDR2LINE_RE = re.compile(r"^(?P<func>.+?) at (?P<file>.+):(?P<line>\d+)(?: \(discriminator \d+\))?$")
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _SKIP_SOURCE_DIRS = {".git", "third_party", "recordings", "node_modules", "__pycache__"}
 
@@ -170,6 +171,15 @@ def parse_sanitizer_report(text: str, arch: Optional[str] = None) -> Optional[Di
     return result
 
 
+def _repo_relative(path: str) -> str:
+    """addr2line prints the build's absolute source paths; inside this checkout, keep them
+    relative so a shared report does not carry the builder's home directory."""
+    try:
+        return Path(path).resolve().relative_to(REPO_ROOT.resolve()).as_posix()
+    except (OSError, ValueError):
+        return path
+
+
 def symbolize_report(rep: Dict[str, Any], binary_dir: str | Path, tool: Optional[str] = None) -> Optional[str]:
     """Resolves a report's module+offset frames (QNX) with addr2line and the host-side
     -g build of the crashed binary. Returns why it could not, or None on success."""
@@ -196,7 +206,7 @@ def symbolize_report(rep: Dict[str, Any], binary_dir: str | Path, tool: Optional
         m = _ADDR2LINE_RE.match(line)
         if not m:
             continue
-        frame = {"function": m["func"], "file": m["file"], "line": int(m["line"])}
+        frame = {"function": m["func"], "file": _repo_relative(m["file"]), "line": int(m["line"])}
         rep[f"{role}_frame" if role == "alloc" else "top_frame"] = _frame_str(frame)
         rep[f"{role}_location"] = _location(frame)
         resolved += 1

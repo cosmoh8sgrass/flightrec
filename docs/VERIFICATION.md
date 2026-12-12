@@ -11,7 +11,7 @@ On Linux or WSL2, this builds with the Makefile, runs the SIGSEGV crash demo and
 
 | Component | Verified On | Notes |
 | :--- | :--- | :--- |
-| GitHub Actions CI (`.github/workflows/ci.yml`) | Ubuntu 24.04 (`g++ -std=c++17`) | LZ4+Zstd CMake build, relocatable CMake/pkg-config install check, `mcap_qnx_tests` (8/8), upstream `unit_tests.cpp` (28 cases / 1,668 assertions on Linux), 20 daemon/`flightrec_ctl`/simulator tests over the real socket protocol (incl. `veh_ctrl`'s planner hold and loop timing, a killed and restarted recorder, a planner flood, snapshot limits, and resolving QNX-style `module+offset` ASan frames to the faulting source line) and 5 `qnx_mcap_info` tests on damaged files (on both the CMake and the codec-less Makefile build), live ASan-killed `ai_planner_asan` with its ASan report read back from the sealed snapshot, `qnx_mcap_info --verify-crc` on the live and crash recordings, 21 host Python tests (reader, analyzer, bridge, control-loop statistics, recorder outages, source quoting), the static replay site with a check that no local path leaks into it, the Makefile SIGSEGV demo, codelab ASan + UBSan + UBSan trap, the build-files LZ4/Zstd layout test |
+| GitHub Actions CI (`.github/workflows/ci.yml`) | Ubuntu 24.04 (`g++ -std=c++17`) | LZ4+Zstd CMake build, relocatable CMake/pkg-config install check, `mcap_qnx_tests` (8/8), upstream `unit_tests.cpp` (28 cases / 1,668 assertions on Linux), 20 daemon/`flightrec_ctl`/simulator tests over the real socket protocol (incl. `veh_ctrl`'s planner hold and loop timing, a killed and restarted recorder, a planner flood, snapshot limits, and resolving QNX-style `module+offset` ASan frames to the faulting source line) and 5 `qnx_mcap_info` tests on damaged files (on both the CMake and the codec-less Makefile build), live ASan-killed `ai_planner_asan` with its ASan report read back from the sealed snapshot, `qnx_mcap_info --verify-crc` on the live and crash recordings, 22 host Python tests (reader, analyzer, bridge, control-loop statistics, recorder outages, source quoting), the static replay site with a check that no local path leaks into it, the Makefile SIGSEGV demo, codelab ASan + UBSan + UBSan trap, the build-files LZ4/Zstd layout test |
 | Codelab frontmatter & schema | QNX `codelab-meta.js` | 0 warnings, `status: published` valid |
 | Native QNX SDP 8.0 cross-compile (`q++` gcc 12.2.0, `resmgr_qnx.cpp`) | **QNX SDP 8.0** (`com.qnx.qnx800` 8.0.0.00141) | All 8+ binaries build cleanly with 0 errors |
 | `liblz4` 1.10.0 + `libzstd` 1.5.6 + `qnx-mcap` (`./scripts/build_qnx_compression.sh all`) | **QNX SDP 8.0**, `x86_64` **and** `aarch64le` | Cross-compiled for both architectures (`aarch64le` enables `-march=armv8-a+crc` opt-out) |
@@ -30,16 +30,16 @@ On Linux or WSL2, this builds with the Makefile, runs the SIGSEGV crash demo and
 | Live ASan → `/dev/flightrec` (`on -ad ai_planner_asan --fault-mode sequence-asan`) | **QNX OS 8.0 `x86_64` in QEMU/KVM** | ASan aborts `ai_planner_asan` on a 21-byte write into a 20-byte object → `_PULSE_CODE_DISCONNECT` → 3 LZ4 snapshots sealed · 674/674 msgs, 0 ring drops · `qnx_mcap_info --verify-crc` 11 chunks, 0 errors · post-mortem `SAFE_CONTAINED`, lz4 10.05× |
 | `mcap_qnx_tests` + upstream suite natively on ARM64 (`./scripts/verify_qnx_aarch64_qemu.sh`) | **QNX OS 8.0 `aarch64le` in `qemu-system-aarch64`** (`virt-4.2`, Cortex-A57, emulated) | `HW CRC32: ARMv8 FEAT_CRC32 enabled`; 8/8 `mcap_qnx_tests` incl. LZ4 8.10× and Zstd 12.11× roundtrips; upstream suite 26 of 27 (same >2 GiB sparse-file case). Throughput under full-system emulation is not meaningful |
 | ASan report recorded in the sealed snapshot (`./scripts/verify_qnx_phase4.sh`, branch `phase5-upgrades`) | **QNX OS 8.0 `x86_64` in QEMU/KVM** | `ai_planner_asan` forwards its own report before dying (`log=ok (2625 bytes), fault marker=ok`); `qnx_mcap_info --topic /flightrec/logs` prints it from the sealed crash snapshot on the target; `test_09` passes on the copied snapshot; the recorded offsets resolve with `ntox86_64-addr2line` to `trigger_heap_overflow` in `ai_planner.cpp` |
-| `qnx_mcap_info --verify-crc` data-section and summary CRCs | **QNX OS 8.0 `x86_64` in QEMU/KVM** | Live recording: 11 chunks, 677 messages, 0 errors; crash snapshot: 10 chunks, 648 messages, 0 errors; both print `Data section CRC : PASS` and `Summary CRC : PASS` |
+| `qnx_mcap_info --verify-crc` data-section and summary CRCs | **QNX OS 8.0 `x86_64` in QEMU/KVM** | Dec 11: live recording 11 chunks, 677 messages; crash snapshot 10 chunks, 648 messages. Dec 12 re-run: both 11 chunks, 684 messages. 0 errors every time; all print `Data section CRC : PASS` and `Summary CRC : PASS` |
 | `flightrec_ctl status` read of `/dev/flightrec`, recorder write-error reporting | **QNX OS 8.0 `x86_64` in QEMU/KVM** | `Recording : OK`; no `recording is incomplete` in `daemon.log`; the recorder accepted `--compression lz4`. 677 msgs ingested, 0 ring drops, handler+enqueue p50 6.85 µs, p99 115.05 µs |
 | `ports/mcap` with build-files' own `ports/lz4` + `ports/zstd` (`./scripts/verify_qnx_buildfiles_layout.sh`, build-files `main`) | **QNX SDP 8.0** build; **QNX OS 8.0 `x86_64`** (QEMU/KVM) and **`aarch64le`** (`qemu-system-aarch64`) targets | LZ4 and Zstd detected from the staging area for both architectures (zstd's headers in `<stage>/usr/local/include`, its libraries in `<stage>/<arch>/usr/local/lib`); `mcap_qnx_tests` linked against the shared `liblz4.so.1` / `libzstd.so.1` passes 8/8 on both targets (`HW CRC32` enabled on `aarch64le`); upstream suite 26 of 27 on both |
-| `veh_ctrl` holds in `AWAIT_PLANNER`, then records wake-up jitter and logging cost per tick | Linux / WSL2 + CI. **QNX run pending** (`verify_qnx_phase4.sh` requires the `Control loop:` line) | WSL2 crash demo: 133 ticks, jitter p50 297 / p99 646 / max 694 µs, logging p50 562 / p99 981 / max 998 µs, 0 overruns; worst after the crash 694 / 998 µs over 66 ticks. These are Linux numbers, not QNX ones |
-| `/dev/flightrec` logs the priority it ran at for each client (`sched_curpriority`) next to the sender's (`ctp->info.priority`) | **QNX run pending.** The changed code was compiled only against stand-in types with `-Wall -Wextra -Werror`; `scripts/check_priority_inheritance.py` was checked against passing and failing logs | `verify_qnx_phase4.sh` fails unless every client was handled at its own priority and `veh_ctrl` sent at 24 |
-| Post-mortem resolves QNX `module+offset` ASan frames (`--binary-dir`) and quotes the faulting line | Linux / WSL2 + CI on a QNX-form report. **QNX run pending** (`verify_qnx_phase4.sh` fails unless the line is the `memcpy`) | `addr2line on ai_planner_asan` → `flightrec/sim/ai_planner.cpp:64`, `std::memcpy(...)` |
-| Untrusted planner flood (`ai_planner --fault-mode flood`) against `--untrusted-rate-limit` (default 200 msg/s) | Linux / WSL2, Dec 11, 2026. **QNX run pending** | Over 99% of the flood refused with `EAGAIN`, controller misses no period; a snapshot sealed mid-flood keeps the controller's records (0 of them without the limit) |
-| Recorder killed with `SIGKILL` and restarted on the same socket | Linux / WSL2, Dec 11, 2026. **QNX run pending** (QNX path relies on `MsgSend()` returning `ESRCH`/`EBADF`) | `veh_ctrl` keeps running, warns once, re-registers within a second and stamps `blackbox_gaps` / `blackbox_unrecorded_ticks` into telemetry; post-mortem says `RECORDING_INTEGRITY_WARNING`; bridge sends a Foxglove `status` / `removeStatus` pair |
+| `veh_ctrl` holds in `AWAIT_PLANNER`, then records wake-up jitter and logging cost per tick | **QNX OS 8.0 `x86_64` in QEMU/KVM**, Dec 12, 2026 (`verify_qnx_phase4.sh`); Linux / WSL2 + CI | `[veh_ctrl] Control loop: 137 ticks at 20 Hz, wake-up jitter p50=889 p99=2023 max=2325 us; /dev/flightrec logging p50=368 p99=1408 max=4118 us per tick; 0 overruns`; the post-mortem's *Control Loop* rows: worst after the crash 1381 / 4118 µs over 13 ticks, 0 missed periods. On WSL2: 133 ticks, jitter p99 646 µs, logging p99 981 µs, 0 overruns |
+| `/dev/flightrec` logs the priority it ran at for each client (`sched_curpriority`) next to the sender's (`ctp->info.priority`) | **QNX OS 8.0 `x86_64` in QEMU/KVM**, Dec 12, 2026 (`verify_qnx_phase4.sh`, built with `q++`) | Receive thread started at priority 20; `'veh_ctrl' ... sent at priority 24; /dev/flightrec handled it at priority 24`, `'perception_sim'` and `'ai_planner'` 10 and 10 (lowest of each client's first 8 messages). `[OK] /dev/flightrec handled every client's messages at that client's own priority`. The same pairs appear in all four `measure_rt` scenarios |
+| Post-mortem resolves QNX `module+offset` ASan frames (`--binary-dir`) and quotes the faulting line | **QNX OS 8.0 `x86_64` in QEMU/KVM**, Dec 12, 2026 (`verify_qnx_phase4.sh`); Linux / WSL2 + CI on a QNX-form report | `[OK] ntox86_64-addr2line on ai_planner_asan: flightrec/sim/ai_planner.cpp:65: std::memcpy(...)`; allocation at `:57`. The first QNX run found that addr2line output from a checkout path with a space did not parse; fixed in `_ADDR2LINE_RE`, with a test |
+| Untrusted planner flood (`ai_planner --fault-mode flood`) against `--untrusted-rate-limit` (default 200 msg/s) | **QNX OS 8.0 `x86_64` in QEMU/KVM**, Dec 12, 2026 (`measure_rt_qnx.sh`); Linux / WSL2, Dec 11, 2026 | QNX: 561,884 writes tried, 560,196 refused with `EAGAIN` (99.7%), controller 201 ticks, 0 missed periods, 0 ring drops. Linux also showed that a snapshot sealed mid-flood keeps the controller's records (0 of them without the limit) |
+| Recorder killed with `SIGKILL` and restarted on the same socket | **QNX OS 8.0 `x86_64` in QEMU/KVM**, Dec 12, 2026 (`check_reconnect.sh` via `measure_rt_qnx.sh`); Linux / WSL2, Dec 11, 2026 | QNX: `[OK] [veh_ctrl] /dev/flightrec back after 2000 ms; 41 ticks were not recorded` (1000 ms / 21 ticks in an earlier run), so the `ESRCH`/`EBADF` path in `client.hpp` works. Linux: `veh_ctrl` warns once, re-registers, stamps `blackbox_gaps` / `blackbox_unrecorded_ticks` into telemetry; post-mortem says `RECORDING_INTEGRITY_WARNING`; bridge sends a Foxglove `status` / `removeStatus` pair |
 | `--max-snapshots` / `--max-snapshot-mb` | Linux / WSL2, Dec 11, 2026 | Oldest `incident_*.mcap` deleted after each seal, never the newest crash snapshot; numbering continues after files from earlier runs |
-| Priority inversion under a `SCHED_FIFO` 15 CPU hog (`scripts/measure_rt.sh`) | Linux / WSL2 as root, pinned to one CPU, Dec 11, 2026. **QNX run pending** (`scripts/measure_rt_qnx.sh`) | Controller at `SCHED_FIFO` 24: one logging call blocked 4.6 s, 128 of 200 periods missed. Full tables in [RT_MEASUREMENT.md](RT_MEASUREMENT.md) |
+| Priority inversion under a `SCHED_FIFO` 15 CPU hog (`scripts/measure_rt.sh`) | **QNX OS 8.0 `x86_64` in QEMU/KVM**, Dec 12, 2026 (`measure_rt_qnx.sh`); Linux / WSL2 as root, pinned to one CPU, Dec 11, 2026 | QNX, 4 hog threads on 4 CPUs: controller at `SCHED_FIFO` 24 kept **201 ticks, 0 missed periods**, logging p99 1.4 ms, max 3.1 ms. Linux: one logging call blocked 4.6 s, 128 of 200 periods missed. Full tables in [RT_MEASUREMENT.md](RT_MEASUREMENT.md) |
 | Static Mission Control replay (`scripts/build_replay_site.sh`, Pages workflow) | Chromium, desktop and 390 px phone width | Report, `.mcap` and layout downloads load from relative paths; live controls disabled with a note. Publishing waits for Pages; the workflow builds from the committed QNX sample |
 
 ### Native QNX OS 8.0 Run Excerpt (`./scripts/verify_qnx_phase2.sh`, Dec 10, 2026)
@@ -158,7 +158,42 @@ $ ntox86_64-addr2line -Cfpe ai_planner_asan 0x2e706 0x2e5d9
 [verify_qnx_phase4] ALL CHECKS PASSED!
 ```
 
-The crash snapshot from this run, its post-mortem report and the symbolized frames are committed in [`samples/qnx8-asan/`](../samples/qnx8-asan/).
+The crash snapshot committed in [`samples/qnx8-asan/`](../samples/qnx8-asan/) was taken from this run at first and replaced by the re-run below, so its ASan offsets match the binary built from the final code.
+
+### Phase-5 Re-run Excerpt (`./scripts/verify_qnx_phase4.sh` and `./scripts/measure_rt_qnx.sh`, Dec 12, 2026)
+
+The commits merged after `65a9a55` (priority sampling in `resmgr_qnx.cpp`, the controller's own loop timing, `--binary-dir` symbolization, the flood limit and the recorder restart), on QNX OS 8.0 `x86_64` in QEMU/KVM:
+
+```text
+[veh_ctrl] Control loop: 137 ticks at 20 Hz, wake-up jitter p50=889 p99=2023 max=2325 us; /dev/flightrec logging p50=368 p99=1408 max=4118 us per tick; 0 overruns
+Recording         : OK
+[flightrec] ASan report forwarded to /dev/flightrec: log=ok (2626 bytes), fault marker=ok
+[flightrec] Priority inheritance: 'ai_planner' (pid 4366361) sent at priority 10; /dev/flightrec handled it at priority 10 (lowest of its first 8 messages)
+[flightrec] CRASH DETECTED: Unexpected kernel disconnect from 'ai_planner' (pid=4366361) without graceful unregister (crash/kill -9)
+[flightrec] Priority inheritance: 'veh_ctrl' (pid 4366358) sent at priority 24; /dev/flightrec handled it at priority 24 (lowest of its first 8 messages)
+[flightrec] Priority inheritance: 'perception_sim' (pid 4366359) sent at priority 10; /dev/flightrec handled it at priority 10 (lowest of its first 8 messages)
+[flightrec] Sealed crash-safe MCAP snapshot (684 records, 82949 bytes): /tmp/qnx_recordings_asan/incident_002_crash_ai_planner.mcap
+
+$ qnx_mcap_info --verify-crc incident_002_crash_ai_planner.mcap
+Data section CRC  : PASS
+Summary CRC       : PASS
+CRC32 Verification: 11 chunks CRC-verified, 684 messages decoded, 0 errors -> PASS
+
+[OK] ntox86_64-addr2line on ai_planner_asan: flightrec/sim/ai_planner.cpp:65: std::memcpy(const_cast<char*>(pkt->label), const_cast<const char*>(src), len);
+[OK] /dev/flightrec handled every client's messages at that client's own priority
+[verify_qnx_phase4] ALL CHECKS PASSED!
+
+$ ./scripts/measure_rt_qnx.sh
+[OK] [veh_ctrl] /dev/flightrec back after 2000 ms; 41 ticks were not recorded
+| load | 201 | 252 / 1166 / 1612 | 274 / 1422 / 3145 | 0 | - | 0 | 0 |
+```
+
+Two fixes came out of this run, both in host-side or shell code, none in the QNX recorder:
+
+- `host/ai_postmortem.py` did not parse `addr2line` output when the checkout path had a space in it (`/mnt/c/Users/<First Last>/...`), so the first attempt failed with `the post-mortem did not resolve the QNX frames to source`. The file now runs to the last `:<line>`, and paths inside the checkout are stored relative to it, so reports carry no home directory.
+- `scripts/measure_rt.sh` printed an empty summary table on QNX: the target's `ksh` expands `${1#*"$2"}` to nothing inside a function. `num_after` now copies its arguments into variables first; checked on QNX `ksh`, bash and dash.
+
+A third run of `verify_qnx_phase4.sh` stopped with `No space left on device`: the image's 64 MB `/tmp` still held `measure_rt`'s 10 MB of recordings and files from earlier sessions. `measure_rt_qnx.sh` now deletes its target output once it is copied back.
 
 ## Why the upstream suite shows 26 of 27 on QNX
 

@@ -20,7 +20,7 @@ from pathlib import Path
 HOST_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HOST_DIR))
 
-from ai_postmortem import analyze_mcap, attach_source, parse_sanitizer_report, render_markdown_report
+from ai_postmortem import _ADDR2LINE_RE, REPO_ROOT, _repo_relative, analyze_mcap, attach_source, parse_sanitizer_report, render_markdown_report
 from llm_planner import AI_CMD_MAGIC, interpret_prompt, pack_ai_udp_cmd
 from foxglove_bridge import (
     FoxgloveBridgeServer,
@@ -291,6 +291,24 @@ SUMMARY: AddressSanitizer: heap-buffer-overflow (/data/var/tmp/libasan.so.8+0x28
         self.assertEqual(qnx["symbolize_hint"], "ntox86_64-addr2line -Cfpe buggy_sensor_asan 0x18b0 0x17bc")
 
         self.assertIsNone(parse_sanitizer_report("plain log line, no sanitizer here"))
+
+    def test_08b_addr2line_output_in_a_checkout_path_with_spaces(self) -> None:
+        # The first QNX run of --binary-dir was from a checkout under "/mnt/c/Users/<First Last>/".
+        m = _ADDR2LINE_RE.match(
+            "(anonymous namespace)::trigger_heap_overflow(char const*) at "
+            "/mnt/c/Users/Jane Doe/My Projects/qnx/flightrec/sim/ai_planner.cpp:65 (discriminator 1)"
+        )
+        assert m is not None
+        self.assertEqual(m["func"], "(anonymous namespace)::trigger_heap_overflow(char const*)")
+        self.assertEqual(m["file"], "/mnt/c/Users/Jane Doe/My Projects/qnx/flightrec/sim/ai_planner.cpp")
+        self.assertEqual(m["line"], "65")
+        m = _ADDR2LINE_RE.match("main at /src/ai_planner.cpp:170")
+        assert m is not None
+        self.assertEqual((m["file"], m["line"]), ("/src/ai_planner.cpp", "170"))
+        # Reports keep checkout paths relative, so a shared report names no home directory.
+        inside = str(REPO_ROOT / "flightrec" / "sim" / "ai_planner.cpp")
+        self.assertEqual(_repo_relative(inside), "flightrec/sim/ai_planner.cpp")
+        self.assertEqual(_repo_relative("/src/ai_planner.cpp"), "/src/ai_planner.cpp")
 
     def test_09_crash_snapshot_carries_asan_report(self) -> None:
         if os.environ.get("FLIGHTREC_EXPECT_ASAN") != "1":

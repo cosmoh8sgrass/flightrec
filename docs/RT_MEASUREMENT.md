@@ -58,9 +58,39 @@ WSL2 is a VM on Windows, so the maximums include the host scheduling the VM's CP
 
 ## QNX results
 
-Pending: run `./scripts/build_qnx.sh x86_64 && ./scripts/measure_rt_qnx.sh` against the
-QNX 8.0 VM and paste `recordings/qnx8-rt/summary.md` here. The claim to check is that the
-"load" row keeps 201 ticks and 0 missed periods on QNX.
+QNX OS 8.0 `x86_64` in QEMU/KVM, Dec 12, 2026, as root, with the binaries
+`verify_qnx_phase4.sh` had just built with `q++`:
+
+```
+./scripts/measure_rt_qnx.sh
+```
+
+| Scenario | Ticks | Wake-up jitter p50 / p99 / max (us) | Logging per tick p50 / p99 / max (us) | Missed periods | Planner flood | Throttled | Ring drops |
+|---|---|---|---|---|---|---|---|
+| baseline | 201 | 831 / 1533 / 1598 | 447 / 1451 / 1550 | 0 | - | 0 | 0 |
+| flood | 201 | 92 / 1020 / 1405 | 380 / 804 / 1262 | 0 | 561884 tried, 560196 refused | 560338 | 0 |
+| **load** | **201** | 252 / 1166 / 1612 | 274 / **1422** / **3145** | **0** | - | 0 | 0 |
+| flood+load | 201 | 116 / 734 / 1069 | 268 / 1181 / 28199 | 0 | 73759 tried, 73160 refused | 73179 | 0 |
+
+`veh_ctrl` at SCHED_FIFO 24; `cpu_load`: 4 threads spinning for 6.5 s at SCHED_FIFO 15
+(the VM has 4 CPUs, so the hog takes every one of them). 10 s per scenario.
+
+Under the same load that cost the Linux controller 128 of its 200 periods, the QNX
+controller kept **all 201 ticks and missed 0 periods**; its worst logging call took
+**3.1 ms** against 4.6 s on Linux. The recorder's receive thread was started at
+priority 20, below the controller, yet the controller's messages were handled at 24:
+every scenario's `daemon.log` has
+`Priority inheritance: 'veh_ctrl' ... sent at priority 24; /dev/flightrec handled it at priority 24`.
+
+With flood and load together, one logging call took 28 ms; the period is 50 ms, so no
+tick was late. The numbers are from a VM: the maximums include the host scheduling its
+virtual CPUs.
+
+The same run checked the recorder restart (`check_reconnect.sh`): after `SIGKILL`,
+`veh_ctrl` noticed the dead recorder through `MsgSend()`'s `ESRCH`/`EBADF`, re-registered once
+`/dev/flightrec` was back, and the check printed
+`[OK] [veh_ctrl] /dev/flightrec back after 2000 ms; 41 ticks were not recorded`
+(1000 ms and 21 ticks in an earlier run that day).
 
 ## The flood, before and after the rate limit
 

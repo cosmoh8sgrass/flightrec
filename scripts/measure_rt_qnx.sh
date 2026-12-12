@@ -46,5 +46,8 @@ for s in baseline flood load flood+load; do
     "${LOCAL_OUT}/${s}/" || true
 done
 scp "${SCP_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}:/tmp/qnx_rt/summary.md" "${LOCAL_OUT}/summary.md"
+# The QEMU image's /tmp is a 64 MB partition; ~10 MB of recordings left here made the next
+# verify_qnx_phase4.sh run out of space. Everything needed is copied back by now.
+ssh "${SSH_OPTS[@]}" "${QNX_USER}@${QNX_HOST_IP}" "rm -rf /tmp/qnx_rt /tmp/qnx_rc"
 echo
 echo "QNX summary saved to ${LOCAL_OUT}/summary.md; paste its table into docs/RT_MEASUREMENT.md."

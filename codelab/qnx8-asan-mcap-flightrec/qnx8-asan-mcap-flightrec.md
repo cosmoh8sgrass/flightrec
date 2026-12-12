@@ -361,33 +361,37 @@ CRASH_MCAP=$(ls /tmp/qnx_recordings/incident_*_crash_ai_planner.mcap | head -n 1
 '
 ```
 
-Output from QNX OS 8.0 `x86_64` in QEMU (Dec 11 2026, via `scripts/verify_qnx_phase4.sh`, which runs the same sequence with `--out-dir /tmp/qnx_recordings_asan`), trimmed. ASan stops the planner at its 21-byte write into a 20-byte object. Before the process aborts, the error callback sends the report into `/dev/flightrec`; because the process then dies without unregistering, the kernel's disconnect pulse makes `/dev/flightrec` seal the black box with the report already inside:
+Output from QNX OS 8.0 `x86_64` in QEMU (Dec 12 2026, via `scripts/verify_qnx_phase4.sh`, which runs the same sequence with `--out-dir /tmp/qnx_recordings_asan`), trimmed. ASan stops the planner at its 21-byte write into a 20-byte object. Before the process aborts, the error callback sends the report into `/dev/flightrec`; because the process then dies without unregistering, the kernel's disconnect pulse makes `/dev/flightrec` seal the black box with the report already inside:
 
 ```text
 [ai_planner] Sequence phase 3: triggering intentional heap-buffer-overflow (ASan)!
-==929818==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x00000ad00b04 ...
+==4366361==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x00000ad00b04 ...
 WRITE of size 21 at 0x00000ad00b04 thread T0
 0x00000ad00b04 is located 0 bytes to the right of 20-byte region [0x00000ad00af0,0x00000ad00b04)
-[flightrec] ASan report forwarded to /dev/flightrec: log=ok (2625 bytes), fault marker=ok
-[flightrec] CRASH DETECTED: Unexpected kernel disconnect from 'ai_planner' (pid=929818) without graceful unregister (crash/kill -9)
-[flightrec] Sealed crash-safe MCAP snapshot (648 records, 84332 bytes): /tmp/qnx_recordings_asan/incident_002_crash_ai_planner.mcap
+[flightrec] ASan report forwarded to /dev/flightrec: log=ok (2626 bytes), fault marker=ok
+[flightrec] CRASH DETECTED: Unexpected kernel disconnect from 'ai_planner' (pid=4366361) without graceful unregister (crash/kill -9)
+[flightrec] Sealed crash-safe MCAP snapshot (684 records, 82949 bytes): /tmp/qnx_recordings_asan/incident_002_crash_ai_planner.mcap
 === Typed devctl() stats ===
-Messages ingested : 677
+Messages ingested : 684
 Ring drops        : 0
-IPC latency (us)  : p50=6.85 | p99=115.05 | max=201.76
+IPC latency (us)  : p50=4.91 | p99=214.68 | max=472.90
 Crashed clients   : 1
 Fault events      : 4
 Recording         : OK
+=== Priority each client was handled at ===
+[flightrec] Priority inheritance: 'ai_planner' (pid 4366361) sent at priority 10; /dev/flightrec handled it at priority 10 (lowest of its first 8 messages)
+[flightrec] Priority inheritance: 'veh_ctrl' (pid 4366358) sent at priority 24; /dev/flightrec handled it at priority 24 (lowest of its first 8 messages)
+[flightrec] Priority inheritance: 'perception_sim' (pid 4366359) sent at priority 10; /dev/flightrec handled it at priority 10 (lowest of its first 8 messages)
 === qnx_mcap_info --verify-crc (live recording) ===
 Data section CRC  : PASS
 Summary CRC       : PASS
-CRC32 Verification: 11 chunks CRC-verified, 677 messages decoded, 0 errors -> PASS
+CRC32 Verification: 11 chunks CRC-verified, 684 messages decoded, 0 errors -> PASS
 === qnx_mcap_info --topic /flightrec/logs (crash snapshot) ===
---- [4.6837 s] FATAL ai_planner
-==929818==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x00000ad00b04 ...
+--- [6.1369 s] FATAL ai_planner
+==4366361==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x00000ad00b04 ...
 WRITE of size 21 at 0x00000ad00b04 thread T0
     #0 0x10006433d  (/data/var/tmp/qnx_mcap/libasan.so.8+0x2833d)
-    #1 0x8076706  (/data/var/tmp/qnx_mcap/ai_planner_asan+0x2e706)
+    #1 0x807f396  (/data/var/tmp/qnx_mcap/ai_planner_asan+0x37396)
 ```
 
 The `Recording : OK` line comes from `flightrec_ctl` reading the status JSON with `read()` on `/dev/flightrec`; it says the recorder has had no write errors. The crash snapshot from this run is committed in the repository under `samples/qnx8-asan/`.
@@ -398,13 +402,15 @@ The last command uses the port's own reader to print `/flightrec/logs` from the 
 
 `/dev/flightrec` has a single receive thread started at `--ipc-prio` 20, yet it never handles the controller's logging at 20. A `write()` is a `MsgSend()`, and QNX runs the receiving thread at the sender's priority while it handles the message ([priority inheritance](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.sys_arch/topic/ipc_Priority_inheritance_messages.html)). `veh_ctrl` sends at `SCHED_FIFO` 24, so its messages are handled at 24. The untrusted planner sends at its own, lower priority, so a flood from it runs below the controller instead of at the recorder's 20.
 
-You don't have to take that on trust. For each client's first few `write()`s, `flightrec_write()` reads its own running priority with `pthread_getschedparam()`. It keeps the `sched_curpriority` field, which is the priority the kernel is scheduling the thread at right now. It stores that next to `ctp->info.priority`, the sender's priority. When the client disconnects, or dies, the recorder logs the pair. The `grep` in the run above prints one line per client, for example:
+You don't have to take that on trust. For each client's first few `write()`s, `flightrec_write()` reads its own running priority with `pthread_getschedparam()`. It keeps the `sched_curpriority` field, which is the priority the kernel is scheduling the thread at right now. It stores that next to `ctp->info.priority`, the sender's priority. When the client disconnects, or dies, the recorder logs the pair. The `grep` in the run above prints one line per client; these are the three from the QNX run:
 
 ```text
-[flightrec] Priority inheritance: 'veh_ctrl' (pid ...) sent at priority 24; /dev/flightrec handled it at priority 24 (lowest of its first 8 messages)
+[flightrec] Priority inheritance: 'ai_planner' (pid 4366361) sent at priority 10; /dev/flightrec handled it at priority 10 (lowest of its first 8 messages)
+[flightrec] Priority inheritance: 'veh_ctrl' (pid 4366358) sent at priority 24; /dev/flightrec handled it at priority 24 (lowest of its first 8 messages)
+[flightrec] Priority inheritance: 'perception_sim' (pid 4366359) sent at priority 10; /dev/flightrec handled it at priority 10 (lowest of its first 8 messages)
 ```
 
-`perception_sim` and `ai_planner` show their own priority on both sides of that line. `scripts/verify_qnx_phase4.sh` fails unless every pair matches. Try `veh_ctrl --rt-prio 30`: both numbers on its line should follow.
+The planner's line comes first because it is the client that died. Each client was handled at its own priority, never at the receive thread's 20. `scripts/verify_qnx_phase4.sh` fails unless every pair matches. Try `veh_ctrl --rt-prio 30`: both numbers on its line should follow.
 
 *(Prefer a 1-command automated run using the standard `SIGSEGV` planner? Run `FLIGHTREC_COMPRESSION=lz4 ./scripts/deploy_and_demo_qnx.sh`, which runs the full sequence, prints `cat /dev/flightrec` and `flightrec_ctl status` before stopping the daemon, verifies chunk CRCs on QNX, and pulls all `.mcap` files into `recordings/qnx8-run/`.)*
 
@@ -446,8 +452,8 @@ CRASH_MCAP="$(ls recordings/qnx8-run/incident_*_crash_ai_planner.mcap | head -n 
 python3 host/ai_postmortem.py "$CRASH_MCAP" --no-llm | sed -n '/AddressSanitizer Report Recovered/,/^```$/p'
 # - **Symbolize on the host:** `ntox86_64-addr2line -Cfpe ai_planner_asan 0x... 0x...`
 ntox86_64-addr2line -Cfpe build-qnx-x86_64/ai_planner_asan <offsets from the line above>
-# (anonymous namespace)::trigger_heap_overflow(char const*) at .../flightrec/sim/ai_planner.cpp:64
-# (anonymous namespace)::trigger_heap_overflow(char const*) at .../flightrec/sim/ai_planner.cpp:56
+# (anonymous namespace)::trigger_heap_overflow(char const*) at .../flightrec/sim/ai_planner.cpp:65
+# (anonymous namespace)::trigger_heap_overflow(char const*) at .../flightrec/sim/ai_planner.cpp:57
 ```
 
 Once you have seen how it works, let the post-mortem run that command for you. Point `--binary-dir` at the host-side build of the crashed binary. It resolves the frames, then quotes the faulting lines from your checkout:
@@ -457,7 +463,7 @@ python3 host/ai_postmortem.py "$CRASH_MCAP" --no-llm --binary-dir build-qnx-x86_
   --md-out recordings/qnx8-run/crash_report.md > /dev/null
 sed -n '/Faulting code/,/^```$/p' recordings/qnx8-run/crash_report.md
 # **Faulting code** (`flightrec/sim/ai_planner.cpp`, in `trigger_heap_overflow`):
-# >   64    std::memcpy(const_cast<char*>(pkt->label), const_cast<const char*>(src), len);
+# >   65    std::memcpy(const_cast<char*>(pkt->label), const_cast<const char*>(src), len);
 ```
 
 It only reads files inside the checkout (`--source-root`, default the repo root), so a forged path in a recording can't make it print anything else.
@@ -466,9 +472,9 @@ With an LLM key set (`GEMINI_API_KEY`, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`) 
 
 Visit **`http://127.0.0.1:8080`** for the Mission Control dashboard served by `foxglove_bridge.py`:
 
-![Mission Control replaying the crash snapshot sealed on QNX 8.0: SAFE_CONTAINED, 648 messages in 10 CRC-checked LZ4 chunks, and the AddressSanitizer report recovered from the black box](img/mission-control.png)
+![Mission Control replaying the crash snapshot sealed on QNX 8.0: SAFE_CONTAINED, 684 messages in 11 CRC-checked LZ4 chunks, veh_ctrl's jitter and logging cost for every tick, and the AddressSanitizer report with the faulting line ai_planner.cpp:65](img/mission-control.png)
 
-The red card at the bottom is the planner's own ASan report, read from `/flightrec/logs` in the sealed crash snapshot, with the faulting and allocating frames and how long before the kernel disconnect it was recorded.
+The *Real-Time Evidence* panel plots `veh_ctrl`'s wake-up jitter and logging cost for every tick; the dashed line is the kernel disconnect, after which the recorder sealed and `fsync`'ed the snapshot, and the controller still missed no period. The red card is the planner's own ASan report, read from `/flightrec/logs` in the sealed crash snapshot, with how long before the kernel disconnect it was recorded. Built with `--binary-dir`, the report also shows the faulting code with line 65 marked. This screenshot is the static replay from `scripts/build_replay_site.sh` on the committed sample.
 
 ---
 

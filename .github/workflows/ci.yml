@@ -20,8 +20,9 @@ defaults:
 
 jobs:
   verify-port-and-stack:
-    # GitHub-hosted minutes are blocked on this private repo; instabox's runner is Ubuntu 24.04 too.
-    runs-on: instabox-medium
+    # While the repository is private its GitHub-hosted minutes are blocked, so the job runs on
+    # an instabox runner (Ubuntu 24.04 too). Once public it uses GitHub's runner, which a fork has.
+    runs-on: ${{ github.event.repository.private && 'instabox-medium' || 'ubuntu-24.04' }}
     # A hung daemon or simulator must not hold a runner for the 6-hour default.
     timeout-minutes: 30
     steps:

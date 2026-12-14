@@ -786,11 +786,23 @@ class McapSink::Impl {
           messages_written_.fetch_add(1, std::memory_order_relaxed);
           bytes_written_.store(durable_writer_.size(), std::memory_order_relaxed);
         }
-        if (!unflushed_since_) unflushed_since_ = std::chrono::steady_clock::now();
+        if (!unflushed_since_) unflushed_since_ = arrival_time(slot.log_time_ns);
       }
       broadcast_message_live(slot);
     }
     return did_work;
+  }
+
+  // When a message reached the recorder, on the steady clock. It may have waited in the
+  // ring while the last flush's fsync() blocked this thread; counting its age from now
+  // would add that wait to flush_ms on a slow disk. The wall clock can be stepped, so
+  // the age is kept within 0..flush_ms.
+  std::chrono::steady_clock::time_point arrival_time(uint64_t log_time_ns) const {
+    const uint64_t now_ns = wall_now_ns();
+    const std::chrono::nanoseconds age(now_ns > log_time_ns ? now_ns - log_time_ns : 0);
+    const std::chrono::nanoseconds limit = std::chrono::milliseconds(cfg_.flush_ms);
+    return std::chrono::steady_clock::now() -
+           std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::min(age, limit));
   }
 
   // Writes the open chunk once its oldest message is flush_ms old (see SinkConfig).
@@ -1005,7 +1017,7 @@ class McapSink::Impl {
   std::mutex cv_mu_;
   std::condition_variable cv_;
   std::thread writer_thread_;
-  // When the first message not yet on disk was written into the open chunk (writer_mu_).
+  // When the first message not yet on disk reached the recorder (writer_mu_).
   std::optional<std::chrono::steady_clock::time_point> unflushed_since_;
 
   std::atomic<uint64_t> messages_ingested_{0};

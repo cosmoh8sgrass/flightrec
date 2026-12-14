@@ -132,7 +132,7 @@ class Conn:
 
 class Daemon:
     def __init__(self, tmp: Path, *extra: str, sock: Optional[Path] = None,
-                 out: Optional[Path] = None, preexec=None) -> None:
+                 out: Optional[Path] = None, preexec=None, env=None) -> None:
         self.sock = sock or tmp / "fr.sock"
         self.out = out or tmp / "out"
         self.log_path = tmp / f"daemon_{time.monotonic_ns()}.log"
@@ -140,7 +140,7 @@ class Daemon:
         self.proc = subprocess.Popen(
             [binary("flightrec_daemon"), "--out-dir", str(self.out), "--device", str(self.sock),
              "--live-port", "0", *extra],
-            stdout=self._log, stderr=subprocess.STDOUT, preexec_fn=preexec)
+            stdout=self._log, stderr=subprocess.STDOUT, preexec_fn=preexec, env=env)
 
     def wait_ready(self) -> "Daemon":
         deadline = time.monotonic() + 5
@@ -712,6 +712,39 @@ class PosixDaemonTests(unittest.TestCase):
         # 500 ms flush interval + the writer's 20 ms wake-up + scheduling slack.
         gap_ms = (killed_ns - max(m.log_time for m in beats)) / 1e6
         self.assertLess(gap_ms, 1000, f"the last {gap_ms:.0f} ms before the kill were lost")
+
+    def test_a_slow_disk_does_not_add_its_sync_time_to_the_flush_interval(self) -> None:
+        cc = shutil.which("cc")
+        if cc is None:
+            self.skipTest("needs a C compiler to build the slow-fsync shim")
+        shim = self.tmp / "slow_fsync.so"
+        source = Path(__file__).with_name("slow_fsync.c")
+        built = run([cc, "-shared", "-fPIC", "-o", str(shim), str(source), "-ldl"])
+        self.assertEqual(built.returncode, 0, built.stderr)
+        # Every fsync() takes as long as the flush interval. The recording goes to RAM where
+        # there is some, so the only sync delay is the one set here.
+        shm = Path("/dev/shm")
+        out = Path(tempfile.mkdtemp(prefix="frd_", dir=shm if shm.is_dir() else None))
+        self.addCleanup(shutil.rmtree, out, True)
+        d = self.start("--flush-ms", "500", out=out,
+                       env={**os.environ, "LD_PRELOAD": str(shim), "SLOW_FSYNC_MS": "500"}).wait_ready()
+        quiet = Conn(d.sock)
+        self.addCleanup(quiet.close)
+        self.assertEqual(quiet.register("quiet_sensor"), 0)
+        ch = quiet.channel("/quiet/heartbeat")
+        end = time.monotonic() + 6.0
+        seq = 0
+        while time.monotonic() < end:
+            seq += 1
+            self.assertEqual(quiet.publish(ch, seq, json.dumps({"seq": seq}).encode()), 0)
+            time.sleep(0.05)
+        self.assertEqual(d.stop(), 0, d.text())
+        live = read_mcap_file(max(out.glob("flightrec_live_*.mcap")))
+        # A message that waited out the last sync is already old, so the next chunk is due
+        # about 0.55 s after the last one: 10 or 11 in 6 s. Counting its age from the end of
+        # the sync instead makes that 1.02 s, 6 or 7 chunks, and twice the loss on a kill.
+        self.assertGreaterEqual(live.statistics.chunk_count, 9,
+                                f"{live.statistics.chunk_count} chunks written in 6 s")
 
     def test_compression_label_matches_the_file(self) -> None:
         bad = self.start("--compression", "lz5", sock=self.tmp / "bad.sock", out=self.tmp / "bad")

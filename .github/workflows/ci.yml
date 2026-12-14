@@ -31,7 +31,7 @@ jobs:
       - name: Install build tools & compression libraries (LZ4 + Zstd)
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake curl liblz4-dev libzstd-dev lz4 zstd python3-lz4 python3-zstandard
+          sudo apt-get install -y build-essential cmake curl liblz4-dev libzstd-dev lz4 zstd python3-lz4 python3-zstandard rsync
 
       - name: Fetch pinned upstream foxglove/mcap & Catch2 v2.13.10
         run: ./scripts/fetch_mcap.sh

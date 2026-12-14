@@ -125,6 +125,9 @@ jobs:
           for f in index.html report.json recording.mcap foxglove_layout.json; do
             [ -s "${OUT}/site/${f}" ] || { echo "replay site lacks ${f}"; exit 1; }
           done
+          for f in $(grep -o 'url(fonts/[^)]*)' "${OUT}/site/index.html" | sed 's/^url(//; s/)$//'); do
+            [ -s "${OUT}/site/${f}" ] || { echo "replay site lacks ${f}, which the page loads"; exit 1; }
+          done
           if grep -q -e "${PWD}" -e "${HOME}" "${OUT}/site/report.json" "${OUT}/site/report.md"; then
             echo "replay site leaks a local path"; exit 1
           fi

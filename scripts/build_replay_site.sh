@@ -39,6 +39,8 @@ else
     --json-out "${OUT}/report.json" --md-out "${OUT}/report.md" > /dev/null
 fi
 cp "${REPO_ROOT}/host/dashboard/index.html" "${OUT}/index.html"
+mkdir -p "${OUT}/fonts"
+cp "${REPO_ROOT}/host/dashboard/fonts/"* "${OUT}/fonts/"
 cp "${MCAP_ABS}" "${OUT}/recording.mcap"
 cp "${REPO_ROOT}/host/foxglove_studio_layout.json" "${OUT}/foxglove_layout.json"
 # The dashboard asks for config.json to find the bridge; without ws_port it switches the
@@ -73,4 +75,4 @@ md = Path(report_md).read_text(encoding="utf-8")
 Path(report_md).write_text(scrub(md), encoding="utf-8")
 EOF
 
-echo "[build_replay_site] ${OUT}: index.html, report.json, report.md, recording.mcap, foxglove_layout.json, config.json"
+echo "[build_replay_site] ${OUT}: index.html, fonts/, report.json, report.md, recording.mcap, foxglove_layout.json, config.json"

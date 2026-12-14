@@ -194,4 +194,4 @@ docs/              Architecture, deploy guide, verification log, upstream PR tex
 
 ## License
 
-Apache License 2.0, see [LICENSE](LICENSE). Upstream `foxglove/mcap` is also Apache-2.0.
+Apache License 2.0, see [LICENSE](LICENSE). Upstream `foxglove/mcap` is also Apache-2.0. Mission Control is set in IBM Plex, whose font files in [`host/dashboard/fonts/`](host/dashboard/fonts/) are under the SIL Open Font License 1.1.

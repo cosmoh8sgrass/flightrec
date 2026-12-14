@@ -20,6 +20,7 @@ A hands-on [codelab](codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.m
 | The one script that checks every claim on QNX | [`scripts/verify_qnx_phase4.sh`](scripts/verify_qnx_phase4.sh) |
 | The demo without QNX, in about 2 minutes | [`./scripts/run_local_demo.sh`](#without-qnx-linux-or-wsl2-about-2-minutes) |
 | The tutorial | [the codelab](codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md) |
+| The upstream pull requests | the port: [qnx-ports/build-files#383](https://github.com/qnx-ports/build-files/pull/383); the codelab: [qnx/codelabs#156](https://github.com/qnx/codelabs/pull/156) |
 | How it fits together | [Architecture](#architecture) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 
 ![QNX 8.0 recording in 3D: ego vehicle clamped to 14.0 m/s while the untrusted planner asks for 42.5 m/s](codelab/qnx8-asan-mcap-flightrec/img/qnx8-3d-envelope-clamp.png)
@@ -187,7 +188,7 @@ host/              Foxglove bridge, Mission Control, AI post-mortem, LLM planner
 codelab/           QNX 8.0 codelab with its buggy_sensor.cpp exercise and screenshots
 samples/qnx8-asan/ Crash snapshot sealed on QNX OS 8.0 with its ASan report, post-mortem and symbolized frames
 scripts/           Fetch, cross-build, QEMU, deploy, and the QNX verification sweeps
-docs/              Architecture, deploy guide, verification log, upstream PR drafts, Devpost text
+docs/              Architecture, deploy guide, verification log, upstream PR text, Devpost text
 ```
 
 ## License

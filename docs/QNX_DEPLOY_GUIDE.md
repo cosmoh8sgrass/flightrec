@@ -114,4 +114,4 @@ python3 host/foxglove_bridge.py \
 1. Verify `https://github.com/cosmoh8sgrass/flightrec` is set to **Public**, has an **About** description, and displays **Apache-2.0 license** in GitHub's sidebar.
 2. Record a **public YouTube video (< 3 min, no copyrighted music)** following `docs/DEVPOST_SUBMISSION.md`.
 3. Submit on `https://qnx.devpost.com/` (Category: `Open-Source Contribution & Ports`; Bonus Codelab URL: `https://github.com/cosmoh8sgrass/flightrec/blob/main/codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md`).
-4. *(Recommended)* Open the upstream PRs drafted in `docs/UPSTREAM_PR_DRAFT.md` to `qnx-ports/build-files` and `qnx/codelabs` and include their URLs in Devpost.
+4. Include the two upstream pull requests in Devpost: https://github.com/qnx-ports/build-files/pull/383 (`qnx-ports/build-files`) and https://github.com/qnx/codelabs/pull/156 (`qnx/codelabs`). Their text is in `docs/UPSTREAM_PR_DRAFT.md`.

@@ -1,6 +1,10 @@
-# Upstream PR Drafts
+# Upstream PRs
+
+Both were opened on Dec 14, 2026. This file keeps the text they were opened with and the steps used.
 
 ## 1. Upstream PR to `qnx-ports/build-files` (`https://github.com/qnx-ports/build-files`)
+
+**Opened:** https://github.com/qnx-ports/build-files/pull/383
 
 **Title:** `mcap: add port for the foxglove/mcap C++ library (QNX 8.0)`
 
@@ -54,10 +58,12 @@ Adds `ports/mcap` for the C++ library of [foxglove/mcap](https://github.com/foxg
 
 ## 2. Upstream PR to `qnx/codelabs` (`https://github.com/qnx/codelabs`)
 
+**Opened:** https://github.com/qnx/codelabs/pull/156
+
 **Title:** `codelabs: add QNX 8.0 ASan, UBSan, _PULSE_CODE_DISCONNECT & Foxglove MCAP tutorial`
 
 **Summary:**
-Adds `codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md` (plus `buggy_sensor.cpp`, `Makefile`, and verified QNX 8.0 screenshots in `img/`), validated with `qnx/codelabs`'s `lib/codelab-meta.js` (0 warnings):
+Adds `markdown/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md` and its three QNX 8.0 screenshots beside it, which is how `qnx/codelabs` lays out a codelab (only the `markdown` folder is touched; image links lose their `img/` prefix). `buggy_sensor.cpp` and its `Makefile` stay in this repository, which the codelab clones in its first step. The metadata passes `qnx/codelabs`'s `lib/codelab-meta.js` with 0 warnings; the page was not rendered with `claat`.
 
 - Documents the real QNX SDP 8.0 target requirements for AddressSanitizer & UBSan (`com.qnx.qnx800.target.tools.cpp`, explicit `-lasan -lubsan`, launching with `on -ad` because QNX ASan refuses ASLR, and resolving frames with `ntox86_64-addr2line`).
 - Covers two runtime-free alternatives available in every SDP 8.0: `-fsanitize-undefined-trap-on-error` and QNX's `librcheck`.

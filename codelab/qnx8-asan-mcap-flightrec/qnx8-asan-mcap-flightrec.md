@@ -41,8 +41,8 @@ Duration: 8:00
 Clone the `qnx-mcap` repository and activate your QNX SDP 8.0 environment on your Linux/WSL2 host:
 
 ```bash
-git clone https://github.com/cosmoh8sgrass/qnx.git
-cd qnx
+git clone https://github.com/cosmoh8sgrass/flightrec.git
+cd flightrec
 
 source ~/qnx800/qnxsdp-env.sh
 q++ --version

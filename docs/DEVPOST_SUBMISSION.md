@@ -1,14 +1,14 @@
 # Devpost Submission Copy — QNX Global Hackathon 2026
 
-Paste each section into the Devpost field with the same name. Items in `⟨angle brackets⟩` get filled in after the QNX re-run and the owner's go-ahead (see `HANDOFF.md`).
+Paste each section into the Devpost field with the same name. Items in `⟨angle brackets⟩` get filled in once the replay page, the pull requests and the video exist.
 
 - **Project name:** `qnx-mcap`: a crash-safe black box for QNX OS 8.0
 - **Elevator pitch (≤200 chars):** Foxglove MCAP ported to QNX 8.0, a /dev/flightrec resource manager the kernel seals when an AI process crashes, and a post-mortem that names the line that crashed.
 - **Category:** Open-Source Contribution & Ports
 - **Bonus tracks:** Best Codelab or Tutorial · Best Use of QNX-specific Technologies
-- **Repository:** https://github.com/cosmoh8sgrass/qnx (Apache-2.0)
-- **Codelab:** https://github.com/cosmoh8sgrass/qnx/blob/main/codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md
-- **Try it in a browser (no QNX needed):** `⟨https://cosmoh8sgrass.github.io/qnx/ once Pages is on⟩`, Mission Control replaying the committed QNX recording, with the `.mcap` and Foxglove layout to download
+- **Repository:** https://github.com/cosmoh8sgrass/flightrec (Apache-2.0)
+- **Codelab:** https://github.com/cosmoh8sgrass/flightrec/blob/main/codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md
+- **Try it in a browser (no QNX needed):** `⟨https://cosmoh8sgrass.github.io/flightrec/ once Pages is on⟩`, Mission Control replaying the committed QNX recording, with the `.mcap` and Foxglove layout to download
 - **Upstream project:** https://github.com/foxglove/mcap at `9207fbdd4630e3c0681c52ab8a223187a9084ce5` (library v2.2.0)
 - **Port pull request:** `⟨qnx-ports/build-files PR URL⟩` · **Codelab pull request:** `⟨qnx/codelabs PR URL⟩`
 - **Video:** `⟨YouTube URL⟩`

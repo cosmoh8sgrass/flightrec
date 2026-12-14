@@ -20,4 +20,4 @@ From the sealed file: the ASan report, the controller's timing through the crash
 
 6
 00:02:30,000 --> 00:02:50,000
-Codelab, port and docs: github.com/cosmoh8sgrass/qnx
+Codelab, port and docs: github.com/cosmoh8sgrass/flightrec

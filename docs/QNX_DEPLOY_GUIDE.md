@@ -23,8 +23,8 @@ Step-by-step guide to build `qnx-mcap` + `/dev/flightrec` natively for **QNX OS 
 ## 2. Clone & Cross-Compile for QNX 8.0 (with LZ4 + Zstd)
 
 ```bash
-git clone https://github.com/cosmoh8sgrass/qnx.git
-cd qnx
+git clone https://github.com/cosmoh8sgrass/flightrec.git
+cd flightrec
 
 # Activate QNX SDP 8.0 toolchain (qcc, q++, mkqnximage, secpolcompile)
 source ~/qnx800/qnxsdp-env.sh
@@ -111,7 +111,7 @@ python3 host/foxglove_bridge.py \
 
 ## 6. Pre-Submission Checklist
 
-1. Verify `https://github.com/cosmoh8sgrass/qnx` is set to **Public**, has an **About** description, and displays **Apache-2.0 license** in GitHub's sidebar.
+1. Verify `https://github.com/cosmoh8sgrass/flightrec` is set to **Public**, has an **About** description, and displays **Apache-2.0 license** in GitHub's sidebar.
 2. Record a **public YouTube video (< 3 min, no copyrighted music)** following `docs/DEVPOST_SUBMISSION.md`.
-3. Submit on `https://qnx.devpost.com/` (Category: `Open-Source Contribution & Ports`; Bonus Codelab URL: `https://github.com/cosmoh8sgrass/qnx/blob/main/codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md`).
+3. Submit on `https://qnx.devpost.com/` (Category: `Open-Source Contribution & Ports`; Bonus Codelab URL: `https://github.com/cosmoh8sgrass/flightrec/blob/main/codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md`).
 4. *(Recommended)* Open the upstream PRs drafted in `docs/UPSTREAM_PR_DRAFT.md` to `qnx-ports/build-files` and `qnx/codelabs` and include their URLs in Devpost.

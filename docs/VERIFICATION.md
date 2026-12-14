@@ -164,7 +164,7 @@ The crash snapshot committed in [`samples/qnx8-asan/`](../samples/qnx8-asan/) wa
 
 ### Phase-5 Re-run Excerpt (`./scripts/verify_qnx_phase4.sh` and `./scripts/measure_rt_qnx.sh`, Dec 12, 2026)
 
-The commits merged after `65a9a55` (priority sampling in `resmgr_qnx.cpp`, the controller's own loop timing, `--binary-dir` symbolization, the flood limit and the recorder restart), on QNX OS 8.0 `x86_64` in QEMU/KVM:
+The commits merged after `3255e0e` (priority sampling in `resmgr_qnx.cpp`, the controller's own loop timing, `--binary-dir` symbolization, the flood limit and the recorder restart), on QNX OS 8.0 `x86_64` in QEMU/KVM:
 
 ```text
 [veh_ctrl] Control loop: 137 ticks at 20 Hz, wake-up jitter p50=889 p99=2023 max=2325 us; /dev/flightrec logging p50=368 p99=1408 max=4118 us per tick; 0 overruns

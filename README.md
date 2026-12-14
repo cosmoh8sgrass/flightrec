@@ -1,7 +1,7 @@
 # `qnx-mcap`: Foxglove MCAP for QNX OS 8.0, and a crash-safe flight recorder built on it
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![CI](https://github.com/cosmoh8sgrass/qnx/actions/workflows/ci.yml/badge.svg)](https://github.com/cosmoh8sgrass/qnx/actions/workflows/ci.yml)
+[![CI](https://github.com/cosmoh8sgrass/flightrec/actions/workflows/ci.yml/badge.svg)](https://github.com/cosmoh8sgrass/flightrec/actions/workflows/ci.yml)
 [![Target](https://img.shields.io/badge/Target-QNX_SDP_8.0_(x86__64_%7C_aarch64le)-00a8e8.svg)](#build-and-run-on-qnx-os-80)
 [![Upstream](https://img.shields.io/badge/Upstream-foxglove%2Fmcap-6f42c1.svg)](https://github.com/foxglove/mcap)
 

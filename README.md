@@ -17,6 +17,7 @@ A hands-on [codelab](codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.m
 | To see | Go to |
 | :--- | :--- |
 | What ran on QNX 8.0, with numbers | [Results on QNX OS 8.0](#results-on-qnx-os-80), then the run logs in [docs/VERIFICATION.md](docs/VERIFICATION.md) |
+| The QNX recording replayed in your browser, nothing to install | [flightrec.pages.dev](https://flightrec.pages.dev) |
 | The one script that checks every claim on QNX | [`scripts/verify_qnx_phase4.sh`](scripts/verify_qnx_phase4.sh) |
 | The demo without QNX, in about 2 minutes | [`./scripts/run_local_demo.sh`](#without-qnx-linux-or-wsl2-about-2-minutes) |
 | The tutorial | [the codelab](codelab/qnx8-asan-mcap-flightrec/qnx8-asan-mcap-flightrec.md) |

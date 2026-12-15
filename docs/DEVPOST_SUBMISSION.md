@@ -1,6 +1,6 @@
 # Devpost Submission Copy — QNX Global Hackathon 2026
 
-Paste each section into the Devpost field with the same name. Items in `⟨angle brackets⟩` get filled in once the video exists.
+Paste each section into the Devpost field with the same name.
 
 - **Project name:** `qnx-mcap`: a crash-safe black box for QNX OS 8.0
 - **Elevator pitch (≤200 chars):** Foxglove MCAP ported to QNX 8.0, a /dev/flightrec resource manager the kernel seals when an AI process crashes, and a post-mortem that names the line that crashed.
@@ -11,7 +11,7 @@ Paste each section into the Devpost field with the same name. Items in `⟨angle
 - **Try it in a browser (no QNX needed):** https://flightrec.pages.dev, Mission Control replaying the committed QNX recording, with the `.mcap` and Foxglove layout to download
 - **Upstream project:** https://github.com/foxglove/mcap at `9207fbdd4630e3c0681c52ab8a223187a9084ce5` (library v2.2.0)
 - **Port pull request:** https://github.com/qnx-ports/build-files/pull/383 · **Codelab pull request:** https://github.com/qnx/codelabs/pull/156
-- **Video:** `⟨YouTube URL⟩`
+- **Video:** https://youtu.be/COVYAFDfOWM (2:48)
 - **Target:** QNX SDP 8.0, `x86_64` (QEMU/KVM) and `aarch64le` (`qemu-system-aarch64`, Cortex-A57)
 
 ## Gallery (upload in this order; the first is the thumbnail)
